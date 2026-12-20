@@ -1,0 +1,46 @@
+# All settings are optional. Only verified zero-cost inference can be used.
+# runtime_profile = "balanced" # Or "macbook_air_m2" (see config/netra.m2.toml)
+# local_model = "/absolute/path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+monitor_seconds = 60
+daily_calls = 20
+calls_per_investigation = 1
+tokens_per_investigation = 1024
+timeout_seconds = 20
+# Optional stricter stop time, UTC. Leave out for perpetual offline inference.
+# local_disable_at = 2026-01-01T00:00:00Z
+
+# Enabling either target explicitly authorizes that one health check.
+# Leave these settings commented to avoid all active probes.
+# [targets]
+# dns_name = "service.example.test"
+# service_ip = "127.0.0.1"
+# service_port = 8000
+
+# [limits]
+# llm_requests_per_investigation = 4
+# tokens_per_investigation = 4096
+# max_concurrent_investigations = 1
+# tool_timeout_seconds = 10
+# max_agent_iterations = 4
+# monitoring_interval_seconds = 60
+# max_stored_evidence_mb = 256
+# daily_provider_calls = 50
+
+# [authorization]
+# allowed_subnets = ["192.168.1.0/24"]
+# allowed_hosts = ["192.168.1.1"]
+# allowed_resolvers = ["1.1.1.1"]
+# allow_active_discovery = false
+# allow_packet_capture = false
+# require_approval_for_restricted = true
+
+# [providers]
+# allow_hosted_free_tiers = false
+# enabled_providers = ["python", "llama_cpp"]
+# local_endpoint_url = "http://127.0.0.1:11434"
+# send_sanitized_context_to_hosted = false
+
+# [alerts]
+# min_severity = "warning"
+# suppress_duplicates = true
+# telegram_enabled = false

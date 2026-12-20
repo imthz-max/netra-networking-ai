@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "netra"
+version = "0.1.0"
+description = "Local-first, evidence-driven network diagnostics"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.11,<3",
+  "psutil>=6,<8",
+  "sqlalchemy>=2.0,<2.1",
+  "alembic>=1.14,<2",
+  "fastapi>=0.117,<1",
+  "uvicorn>=0.35,<1",
+  "httpx>=0.28,<1",
+]
+
+[project.scripts]
+netra = "netra.__main__:main"
+
+[dependency-groups]
+dev = [
+  "mypy>=1.15,<2",
+  "types-psutil>=6",
+  "pytest>=8.3,<10",
+  "pytest-asyncio>=0.25,<2",
+  "ruff>=0.11,<1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers -m 'not live'"
+markers = [
+  "live: opt-in live hardware read-only smoke tests (run with -m live)",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["netra", "tests", "scripts"]
+plugins = ["pydantic.mypy"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["netra"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+  ".uv-cache",
+  ".netra",
+  ".venv",
+  ".agents",
+  ".mypy_cache",
+  ".pytest_cache",
+  ".ruff_cache",
+  "dist",
+  "dashboard/node_modules",
+]

@@ -1,0 +1,25 @@
+{
+  "name": "netra-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test api.test.mjs",
+    "format:check": "prettier --check src index.html api.test.mjs vite.config.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.2.5",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "playwright-core": "^1.66.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1"
+  }
+}

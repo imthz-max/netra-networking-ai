@@ -1,0 +1,24 @@
+# Optional Docker Compose deployment for headless local NETRA state & monitoring.
+# Note: For macOS host Wi-Fi/routing visibility and loopback UI access on http://127.0.0.1:8765,
+# prefer running `.venv/bin/python -m netra serve` natively on the Mac host.
+# This Compose file runs non-root with read-only rootfs, dropped capabilities, and a 512MB RAM cap.
+services:
+  netra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: netra-runtime
+    command: ["--config", "/app/netra.toml", "monitor", "--autonomous"]
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - ./.netra:/app/.netra:rw
+      - ./config/netra.m2.toml:/app/netra.toml:ro
+    mem_limit: 512m
+    cpus: "2.0"
+    restart: unless-stopped

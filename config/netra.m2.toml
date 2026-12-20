@@ -1,0 +1,28 @@
+# MacBook Air M2 (8GB Unified RAM) zero-cost profile.
+# Prioritizes passive Python checks + optional compact quantized local inference (<= 4B Q4).
+runtime_profile = "macbook_air_m2"
+monitor_seconds = 60
+daily_calls = 20
+calls_per_investigation = 1
+tokens_per_investigation = 1024
+timeout_seconds = 20
+
+[limits]
+llm_requests_per_investigation = 4
+tokens_per_investigation = 2048
+max_concurrent_investigations = 1
+tool_timeout_seconds = 8
+max_agent_iterations = 3
+monitoring_interval_seconds = 60
+max_stored_evidence_mb = 128
+daily_provider_calls = 40
+
+[providers]
+allow_hosted_free_tiers = false
+enabled_providers = ["python", "llama_cpp"]
+send_sanitized_context_to_hosted = false
+
+[alerts]
+min_severity = "warning"
+suppress_duplicates = true
+telegram_enabled = false

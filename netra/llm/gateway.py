@@ -1,4 +1,4 @@
-"""Single inference boundary. Enforces $0.00 spend, Option B opt-ins, and fallback."""
+"""Single offline inference boundary for diagnostics, health and evaluation."""
 
 import asyncio
 import hashlib
@@ -8,7 +8,6 @@ import sqlite3
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Final, Protocol
 
@@ -41,9 +40,10 @@ from netra.llm.providers import (
 )
 from netra.llm.quota import Quota
 from netra.llm.quota_manager import QuotaManager
+from netra.llm.registry import local_terms
 from netra.llm.router import ModelRouter
 from netra.policies import PolicyEngine, contains_sensitive_data
-from netra.policy import Prices, Terms, cost_status
+from netra.policy import cost_status
 
 
 class Classifier(Protocol):
@@ -53,23 +53,7 @@ class Classifier(Protocol):
 
 # A local, publisher-pinned GGUF has no API, account or metered overage.
 # Every dimension must be explicitly reviewed for each new adapter.
-_LOCAL_TERMS: Final = Terms(
-    prices=Prices(
-        input_token=Decimal(0),
-        output_token=Decimal(0),
-        request=Decimal(0),
-        cache_read=Decimal(0),
-        cache_write=Decimal(0),
-        other=Decimal(0),
-    ),
-    delivery="local",
-    free_until=None,
-    verified_until=None,
-    requires_card=False,
-    paid_fallback=False,
-    verified=True,
-    hard_stop=True,
-)
+_LOCAL_TERMS: Final = local_terms()
 
 
 def utc_now() -> datetime:
@@ -93,7 +77,6 @@ class Gateway:
         self._response_cache = ResponseCache()
         self._breaker = CircuitBreaker()
         self._stats: dict[str, ProviderStats] = {}
-        self._discovered: dict[str, tuple[ModelSpec, ...]] = {}
         self._router = ModelRouter(self.policy, self._breaker)
         self._failures = 0
         self._retry_at = 0.0
@@ -119,6 +102,8 @@ class Gateway:
 
     def register_adapter(self, adapter: ProviderAdapter) -> None:
         """Register or replace an adapter (intended for controlled tests or verified extensions)."""
+        if adapter.name in {"python", "llama_cpp"}:
+            raise ValueError("The built-in offline engines cannot be replaced")
         self._adapters[adapter.name] = adapter
 
     def record_evaluation_score(self, provider: str, task_category: str, score: float) -> None:
@@ -126,9 +111,13 @@ class Gateway:
         bounded = min(1.0, max(0.0, score))
         self._stats.setdefault(provider, ProviderStats()).quality_scores[task_category] = bounded
 
-    def _denial(self) -> Reason | None:
+    @property
+    def _daily_limit(self) -> int:
+        return min(self.settings.daily_calls, self.settings.limits.daily_provider_calls)
+
+    def _denial(self, timeout: int | None = None) -> Reason | None:
         now = self._now()
-        window = timedelta(seconds=self.settings.timeout_seconds)
+        window = timedelta(seconds=timeout or self.settings.timeout_seconds)
         if reason := _LOCAL_TERMS.denial(now, window):
             return reason
         cutoff = self.settings.local_disable_at
@@ -141,10 +130,15 @@ class Gateway:
         # Reserve a full context even if the model may use fewer tokens.
         if (
             self.settings.calls_per_investigation < 1
-            or self.settings.tokens_per_investigation < local.CONTEXT
+            or self.settings.limits.llm_requests_per_investigation < 1
+            or min(
+                self.settings.tokens_per_investigation,
+                self.settings.limits.tokens_per_investigation,
+            )
+            < local.CONTEXT
         ):
             return Reason.BUDGET
-        if self.settings.daily_calls == 0:
+        if self._daily_limit == 0:
             return Reason.QUOTA
         if time.monotonic() < self._retry_at:
             return Reason.CIRCUIT_OPEN
@@ -153,14 +147,14 @@ class Gateway:
         return None
 
     def _has_extra_enabled_providers(self) -> bool:
-        enabled = set(self.settings.providers.enabled_providers)
-        if "ollama" in enabled:
-            return True
-        if self.settings.providers.allow_hosted_free_tiers and (
-            enabled & {"groq", "gemini", "openrouter", "kilo", "freeai"}
-        ):
-            return True
-        return bool("llama_cpp" in enabled and self.settings.providers.local_endpoint_url)
+        return any(
+            name not in {"python", "llama_cpp"}
+            and self._router.denial(
+                adapter, self._now(), timedelta(seconds=self.settings.timeout_seconds)
+            )
+            is None
+            for name, adapter in self._adapters.items()
+        )
 
     async def status(self) -> dict[str, object]:
         used: int | None = None
@@ -169,7 +163,7 @@ class Gateway:
             try:
                 disabled = self._denial()
                 used = await self._quota.used(self._now())
-                if not disabled and used >= self.settings.daily_calls:
+                if not disabled and used >= self._daily_limit:
                     disabled = Reason.QUOTA
                 if not disabled:
                     async with asyncio.timeout(self.settings.timeout_seconds):
@@ -179,59 +173,74 @@ class Gateway:
                     disabled = self._denial() if verified else Reason.UNTRUSTED
             except (OSError, ValueError, sqlite3.Error):
                 disabled = Reason.UNAVAILABLE
-        hosted_active = self.settings.providers.allow_hosted_free_tiers and bool(
-            set(self.settings.providers.enabled_providers)
-            & {"groq", "gemini", "openrouter", "kilo", "freeai"}
-        )
         return {
-            **cost_status(hosted_inference=hosted_active),
+            **cost_status(),
             "default_engine": "python" if disabled else "qwen-local",
             "local_configured": self.settings.local_model is not None,
             "local_disabled_reason": disabled if self.settings.local_model else None,
-            "daily_calls": self.settings.daily_calls,
+            "daily_calls": self._daily_limit,
             "local_attempts_today": used,
-            "enabled_providers": list(self.settings.providers.enabled_providers),
+            "enabled_providers": ["python"] if disabled else ["python", "llama_cpp"],
+            "configured_providers": list(self.settings.providers.enabled_providers),
             "emergency_stopped": self.policy.emergency_stopped,
         }
 
     async def provider_health(self) -> dict[str, ProviderHealth]:
-        results: dict[str, ProviderHealth] = {}
-        now = self._now()
+        results = {"python": await self._python.health()}
+        window = timedelta(seconds=self.settings.timeout_seconds)
         for name, adapter in self._adapters.items():
             if name == "python":
-                results[name] = await adapter.health()
                 continue
-            policy_name = "llama_cpp" if name == "llama_cpp_server" else name
-            if denied := self.policy.check_model_terms(
-                adapter.terms(), provider=policy_name, now=now
-            ):
+            denied = self._router.denial(adapter, self._now(), window)
+            if not denied and name == "llama_cpp":
+                denied = self._denial()
+                if not denied:
+                    try:
+                        if await self._quota.used(self._now()) >= self._daily_limit:
+                            denied = Reason.QUOTA
+                    except (OSError, sqlite3.Error):
+                        denied = Reason.UNAVAILABLE
+            if denied:
                 results[name] = ProviderHealth(provider=name, available=False, reason=denied)
                 continue
             health = await adapter.health()
-            if health.available and health.discovered_models:
-                discovered = await adapter.discover_models()
-                if discovered:
-                    self._discovered[name] = discovered
-            results[name] = health
+            permitted = tuple(
+                spec.model_id
+                for spec in adapter.models()
+                if spec.model_id in health.discovered_models
+                and self._router.denial(adapter, self._now(), window, spec) is None
+            )
+            results[name] = health.model_copy(
+                update={
+                    "discovered_models": permitted,
+                    "available": health.available and bool(permitted),
+                }
+            )
         return results
 
     async def discover_models(self) -> dict[str, tuple[ModelSpec, ...]]:
         catalog: dict[str, tuple[ModelSpec, ...]] = {"python": self._python.models()}
-        now = self._now()
-        for name, adapter in self._adapters.items():
-            if name == "python":
+        window = timedelta(seconds=self.settings.timeout_seconds)
+        for name, health in (await self.provider_health()).items():
+            if name == "python" or not health.available:
                 continue
-            policy_name = "llama_cpp" if name == "llama_cpp_server" else name
-            if self.policy.check_model_terms(adapter.terms(), provider=policy_name, now=now):
-                continue
-            try:
-                found = await adapter.discover_models()
-            except ProviderUnavailableError:
-                continue
-            if found:
-                self._discovered[name] = found
-                catalog[name] = found
+            adapter = self._adapters[name]
+            verified = tuple(
+                spec
+                for spec in adapter.models()
+                if spec.model_id in health.discovered_models
+                and self._router.denial(adapter, self._now(), window, spec) is None
+            )
+            if verified:
+                catalog[name] = verified
         return catalog
+
+    def _candidate_denial(
+        self, adapter: ProviderAdapter, spec: ModelSpec, timeout: int
+    ) -> Reason | None:
+        if denied := self._router.denial(adapter, self._now(), timedelta(seconds=timeout), spec):
+            return denied
+        return self._denial(timeout) if adapter.name == "llama_cpp" else None
 
     async def complete(self, request: LLMRequest, *, use_cache: bool = True) -> LLMResponse:
         start = time.monotonic()
@@ -265,66 +274,67 @@ class Gateway:
             now = self._now()
             used_calls: dict[str, int] = {}
             daily_limit = self.settings.limits.daily_provider_calls
+            window = timedelta(seconds=request.timeout_seconds)
+            last_reason: Reason | None = None
+            eligible: dict[str, ProviderAdapter] = {}
             for name, adapter in self._adapters.items():
-                if name == "python":
-                    continue
-                policy_name = "llama_cpp" if name == "llama_cpp_server" else name
-                if self.policy.check_model_terms(adapter.terms(), provider=policy_name, now=now):
+                if name == "python" or self._router.denial(adapter, now, window):
                     continue
                 try:
-                    calls_used, _ = await self._quota_manager.used(name, now)
+                    if name == "llama_cpp":
+                        if (
+                            request.task_category != "classification"
+                            or not self.settings.local_model
+                        ):
+                            continue
+                        if denied := self._denial(request.timeout_seconds):
+                            last_reason = denied
+                            continue
+                        calls_used = await self._quota.used(now)
+                        if calls_used >= self._daily_limit:
+                            last_reason = Reason.QUOTA
+                            continue
+                    else:
+                        calls_used, _ = await self._quota_manager.used(name, now)
                     used_calls[name] = calls_used
-                except sqlite3.Error:
-                    used_calls[name] = daily_limit
+                    eligible[name] = adapter
+                except (OSError, sqlite3.Error):
+                    continue
 
             candidates = self._router.rank(
                 request,
-                self._adapters,
-                discovered=self._discovered,
+                eligible,
                 used_calls=used_calls,
                 daily_limit=daily_limit,
                 stats=self._stats,
                 now=now,
                 privacy_required=privacy_required,
-                max_candidates=max(1, self.settings.limits.llm_requests_per_investigation),
+                max_candidates=self.settings.limits.llm_requests_per_investigation,
             )
-            last_reason: Reason | None = None
             for adapter, spec in candidates:
+                if denied := self._candidate_denial(adapter, spec, request.timeout_seconds):
+                    last_reason = denied
+                    continue
                 if use_cache:
                     cached = self._response_cache.get(adapter.name, spec.model_id, request)
                     if cached is not None:
                         return cached.model_copy(update={"latency_ms": elapsed()})
-                policy_name = "llama_cpp" if adapter.name == "llama_cpp_server" else adapter.name
                 try:
                     reserved_at = self._now().astimezone(UTC)
-                    if not await self._quota_manager.reserve(
-                        adapter.name, reserved_at, daily_limit
-                    ):
+                    if adapter.name == "llama_cpp":
+                        reserved = await self._quota.reserve(reserved_at, self._daily_limit)
+                    else:
+                        reserved = await self._quota_manager.reserve(
+                            adapter.name, reserved_at, daily_limit
+                        )
+                    if not reserved or reserved_at.date() != self._now().astimezone(UTC).date():
                         last_reason = Reason.QUOTA
                         continue
-                    if reserved_at.date() != self._now().astimezone(UTC).date():
-                        last_reason = Reason.QUOTA
-                        continue
-                    if denied := self.policy.check_model_terms(
-                        adapter.terms(),
-                        provider=policy_name,
-                        now=self._now(),
-                        window=timedelta(seconds=request.timeout_seconds),
-                    ):
+                    if denied := self._candidate_denial(adapter, spec, request.timeout_seconds):
                         last_reason = denied
                         continue
-                    dispatched_req = request
-                    if adapter.delivery == "hosted":
-                        redacted_messages = tuple(
-                            ChatMessage(
-                                role=m.role,
-                                content=self.policy.redact_for_external(m.content),
-                                name=m.name,
-                            )
-                            for m in request.messages
-                        )
-                        dispatched_req = request.model_copy(update={"messages": redacted_messages})
-                    response = await adapter.complete(dispatched_req, model_id=spec.model_id)
+                    async with asyncio.timeout(request.timeout_seconds):
+                        response = await adapter.complete(request, model_id=spec.model_id)
                     self._breaker.record_success(adapter.name)
                     self._stats.setdefault(adapter.name, ProviderStats()).record_latency(
                         response.latency_ms
@@ -407,7 +417,7 @@ class Gateway:
                                 elapsed_ms=elapsed(),
                             )
                         reserved_at = self._now().astimezone(UTC)
-                        if not await self._quota.reserve(reserved_at, self.settings.daily_calls):
+                        if not await self._quota.reserve(reserved_at, self._daily_limit):
                             return python(Reason.QUOTA)
                         if reserved_at.date() != self._now().astimezone(UTC).date():
                             return python(Reason.QUOTA)
@@ -439,8 +449,7 @@ class Gateway:
                 if not self._has_extra_enabled_providers():
                     return python(failure)
 
-        # Multi-provider Option B routing when local HTTP servers or opted-in
-        # hosted free tiers run.
+        # Additional reviewed offline engines (including synthetic scenarios).
         labels = ", ".join(Intent)
         request = LLMRequest(
             messages=(

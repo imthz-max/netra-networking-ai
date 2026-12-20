@@ -18,6 +18,8 @@ class Prices(Contract):
     input_token: Decimal
     output_token: Decimal
     request: Decimal
+    image: Decimal
+    internal_reasoning: Decimal
     cache_read: Decimal
     cache_write: Decimal
     other: Decimal
@@ -33,20 +35,25 @@ class Prices(Contract):
 
 
 class Terms(Contract):
-    prices: Prices
+    prices: Prices | None
     requires_card: bool
     paid_fallback: bool
     hard_stop: bool
     verified: bool
     delivery: Literal["local", "hosted"]
-    # None is reserved for perpetual on-device execution.
+    # A verified hosted schedule must always have both deadlines.
     verified_until: AwareDatetime | None
     free_until: AwareDatetime | None
 
     def denial(
         self, now: datetime, window: timedelta = timedelta(), *, allow_hosted: bool = False
     ) -> Reason | None:
-        if now.utcoffset() is None or window < timedelta() or not self.verified:
+        if (
+            now.utcoffset() is None
+            or window < timedelta()
+            or not self.verified
+            or self.prices is None
+        ):
             return Reason.UNTRUSTED
         if self.requires_card:
             return Reason.CARD_REQUIRED
@@ -72,10 +79,10 @@ class Terms(Contract):
         return None
 
 
-def cost_status(*, hosted_inference: bool = False) -> dict[str, str | bool]:
+def cost_status() -> dict[str, str | bool]:
     return {
         "max_api_spend_usd": str(MAX_API_SPEND_USD),
-        "hosted_inference": hosted_inference,
+        "hosted_inference": False,
         "paid_fallback": False,
         "card_required": False,
         "deterministic_available": True,

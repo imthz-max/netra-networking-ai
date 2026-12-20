@@ -4,32 +4,29 @@ Every API spending decision in NETRA is hard-capped at **USD 0.00**. There is no
 configurable spend override, payment method registration, auto-upgrade path, billed fallback,
 cloud telemetry, or automatic model download.
 
-## Inference hierarchy
+## Inference eligibility
 
-1. **Python deterministic fallback (`python`)**: Default offline rule engine always available
-   without models or network access. Never runs shell commands or selects probe targets.
-2. **Verified local runtimes (`llama_cpp`, `ollama`, `llama_cpp_server`)**:
-   - **Offline GGUF worker**: Verified against `Qwen2.5 0.5B Instruct Q4_K_M` (`491,400,032`
-     bytes, pinned SHA-256) in a one-shot descriptor-locked worker process with bounded
-     tokens (`1024` context, `48` output tokens, `2` CPU threads).
-   - **Loopback HTTP servers**: `OllamaAdapter` and `llama_server_adapter` accept strictly
-     loopback base URLs (`127.0.0.1` or `localhost`), enforce JSON schema compliance, and
-     bound local payloads.
-3. **Strictly opt-in verified free tiers (`groq`, `gemini`, `openrouter`, `kilo`, `freeai`)**:
-   Disabled by default (`providers.allow_hosted_free_tiers = false`). External dispatch is
-   permitted ONLY when ALL of the following pass on every call and preflight check:
-   - Both `providers.allow_hosted_free_tiers = true` and the provider name appears explicitly
-     in `providers.enabled_providers`.
-   - Every `Prices` field (`input_token`, `output_token`, `request`, `cache_read`, `cache_write`,
-     `other`) equals exact `Decimal(0)`.
-   - `requires_card` is `false`, `paid_fallback` is `false`, `verified` is `true`, and
-     `hard_stop` is `true`.
-   - `verified_until` and optional `free_until` / `local_disable_at` cover the full request
-     timeout window cleanly.
-   - `QuotaManager` reserves the daily call atomically per provider and UTC date.
-   - `PolicyEngine` strips secrets and (when enabled for external contexts) non-loopback
-     IPv4/MAC identifiers; prompts containing credential patterns are intercepted cleanly
-     before dispatch (`Reason.POLICY`) and handled locally by `python`.
+NETRA runs deterministic Python without credentials. For classification it can
+use the offline llama.cpp worker with a configured Qwen2.5 0.5B Instruct Q4_K_M
+GGUF file. The worker checks the open file's exact size (491,400,032 bytes) and
+pinned SHA-256 before loading it. A missing, unverified, disabled, expired or
+over-quota model falls back to Python. Interactive and structured classifier
+calls, including benchmarks, share the same persistent daily GGUF allowance.
+The lower of `daily_calls` and `limits.daily_provider_calls` applies.
+
+**No HTTP inference provider is approved in this build.** Hosted and loopback
+HTTP adapters have no network transport, including discovery, health checks
+and streams. Existing provider settings remain readable. Opt-in flags, model
+names, API keys, a local URL or a provider's own price claims cannot grant access.
+The isolated GGUF worker requires no server.
+
+Any future HTTP integration needs independent evidence for the exact runtime
+and model. Hosted providers also need explicit opt-in, official terms, a hard
+billing stop without a payment card, data redaction, quotas and both free-tier
+and verification deadlines covering the full request. The schedule must explicitly
+price input, output, requests, images, cache reads, cache writes, internal reasoning
+and all other charges at exactly zero. The router checks adapter and model terms
+before selection and again after quota reservation.
 
 ## Workload and MacBook Air M2 budget boundaries
 

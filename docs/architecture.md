@@ -47,10 +47,9 @@ budget, and target-authorization boundary deterministic in Python.
 
 ## Key Trust Boundaries
 
-1. **Zero-Spend Model Firewall**: `Gateway` is the sole inference choke point. Hosted adapters
-   require explicit config opt-in (`providers.allow_hosted_free_tiers = true` + listed in
-   `providers.enabled_providers`), verified `$0.00` prices across every fee dimension, and
-   non-expired verification windows. Any failure or secret detection falls back to `python`.
+1. **Inference**. The gateway permits deterministic Python and the pinned offline
+   llama.cpp classifier. Network transports for inference are disabled, including
+   loopback servers. See [the zero-cost policy](zero-cost.md).
 2. **Read-Only Network Scope**: Targets come strictly from validated TOML configuration and
    `AuthorizationScope` allowlists, never from model text or diagnostic banners.
 3. **Simulation Isolation**: Synthetic `ToolResult(simulated=True)` records cannot mix with

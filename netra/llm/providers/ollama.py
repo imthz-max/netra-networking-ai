@@ -11,7 +11,7 @@ from netra.core.exceptions import ProviderUnavailableError
 from netra.llm.base import LLMRequest, LLMResponse, ModelSpec, ProviderHealth, TokenUsage, ToolCall
 from netra.llm.contracts import Engine
 from netra.llm.providers.transport import request_json, stream_lines
-from netra.llm.registry import local_terms, parse_ollama_tags
+from netra.llm.registry import parse_ollama_tags, unverified_terms
 from netra.policy import Terms
 
 
@@ -39,7 +39,7 @@ class OllamaAdapter:
         return "local"
 
     def terms(self) -> Terms:
-        return local_terms()
+        return unverified_terms("local")
 
     def models(self) -> tuple[ModelSpec, ...]:
         return (
@@ -52,8 +52,8 @@ class OllamaAdapter:
                 supports_structured_output=True,
                 supports_tools=True,
                 supports_streaming=True,
-                privacy_safe=True,
-                terms=local_terms(),
+                privacy_safe=False,
+                terms=unverified_terms("local"),
                 networking_quality=0.70,
                 structured_reliability=0.80,
                 tool_reliability=0.75,

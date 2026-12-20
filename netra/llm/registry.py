@@ -1,6 +1,5 @@
-"""Verified zero-cost model registry and strict discovery payload parsers."""
+"""Reviewed offline terms and untrusted HTTP catalog metadata."""
 
-from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Final, Literal
 
@@ -8,12 +7,9 @@ from netra.llm.base import ModelSpec
 from netra.llm.contracts import Engine
 from netra.policy import MAX_API_SPEND_USD, Prices, Terms
 
-# Official provider documentation review deadline for hosted free-tier schedules.
-HOSTED_REVIEW_UNTIL: Final = datetime(2027, 3, 1, tzinfo=UTC)
 _ZERO: Final = Decimal("0.00")
 
-# Verified baseline model descriptors grounded in current official provider documentation.
-VERIFIED_GEMINI_FREE_PREFIXES: Final = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
+GEMINI_CHAT_PREFIXES: Final = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
 
 
 def zero_prices() -> Prices:
@@ -21,6 +17,8 @@ def zero_prices() -> Prices:
         input_token=_ZERO,
         output_token=_ZERO,
         request=_ZERO,
+        image=_ZERO,
+        internal_reasoning=_ZERO,
         cache_read=_ZERO,
         cache_write=_ZERO,
         other=_ZERO,
@@ -40,24 +38,17 @@ def local_terms() -> Terms:
     )
 
 
-def hosted_free_terms(
-    *,
-    free_until: datetime = HOSTED_REVIEW_UNTIL,
-    verified_until: datetime = HOSTED_REVIEW_UNTIL,
-    verified: bool = True,
-    hard_stop: bool = True,
-    paid_fallback: bool = False,
-    requires_card: bool = False,
-) -> Terms:
+def unverified_terms(delivery: Literal["local", "hosted"]) -> Terms:
+    """HTTP catalogs cannot prove where execution occurs or how an account is billed."""
     return Terms(
-        prices=zero_prices(),
-        requires_card=requires_card,
-        paid_fallback=paid_fallback,
-        hard_stop=hard_stop,
-        verified=verified,
-        delivery="hosted",
-        verified_until=verified_until,
-        free_until=free_until,
+        prices=None,
+        requires_card=False,
+        paid_fallback=False,
+        hard_stop=False,
+        verified=False,
+        delivery=delivery,
+        verified_until=None,
+        free_until=None,
     )
 
 
@@ -71,6 +62,20 @@ def _exact_zero_str(raw: object) -> Decimal | None:
     if not value.is_finite() or value != MAX_API_SPEND_USD:
         return None
     return value
+
+
+_REQUIRED_FEES: Final = frozenset(
+    {
+        "prompt",
+        "completion",
+        "request",
+        "image",
+        "input_cache_read",
+        "input_cache_write",
+        "internal_reasoning",
+        "other",
+    }
+)
 
 
 def parse_openrouter_models(payload: object) -> tuple[ModelSpec, ...]:
@@ -88,17 +93,11 @@ def parse_openrouter_models(payload: object) -> tuple[ModelSpec, ...]:
         if not isinstance(model_id, str) or not model_id.endswith(":free"):
             continue
         pricing = item.get("pricing")
-        if not isinstance(pricing, dict) or pricing.get("overrides"):
+        if not isinstance(pricing, dict) or not _REQUIRED_FEES.issubset(pricing):
             continue
-        if (
-            _exact_zero_str(pricing.get("prompt")) is None
-            or _exact_zero_str(pricing.get("completion")) is None
-        ):
+        if pricing.get("overrides", {}) != {}:
             continue
-        if any(
-            key != "overrides" and val is not None and _exact_zero_str(val) is None
-            for key, val in pricing.items()
-        ):
+        if any(key != "overrides" and _exact_zero_str(val) is None for key, val in pricing.items()):
             continue
         context_raw = item.get("context_length", 4096)
         context = context_raw if isinstance(context_raw, int) and context_raw >= 256 else 4096
@@ -117,7 +116,7 @@ def parse_openrouter_models(payload: object) -> tuple[ModelSpec, ...]:
                 supports_tools="tools" in param_set,
                 supports_streaming=True,
                 privacy_safe=False,
-                terms=hosted_free_terms(),
+                terms=unverified_terms("hosted"),
                 networking_quality=0.72,
                 structured_reliability=0.75,
                 tool_reliability=0.70,
@@ -150,8 +149,8 @@ def parse_ollama_tags(payload: object) -> tuple[ModelSpec, ...]:
                 supports_structured_output=True,
                 supports_tools=True,
                 supports_streaming=True,
-                privacy_safe=True,
-                terms=local_terms(),
+                privacy_safe=False,
+                terms=unverified_terms("local"),
                 networking_quality=0.70,
                 structured_reliability=0.80,
                 tool_reliability=0.75,
@@ -174,7 +173,7 @@ def parse_openai_models(
     entries = payload.get("data")
     if not isinstance(entries, list):
         return ()
-    terms = local_terms() if delivery == "local" else hosted_free_terms()
+    terms = unverified_terms(delivery)
     specs: list[ModelSpec] = []
     for item in entries:
         if not isinstance(item, dict):
@@ -184,7 +183,7 @@ def parse_openai_models(
             continue
         if require_free_suffix and not model_id.endswith(":free"):
             continue
-        if item.get("active") is False:
+        if item.get("active") is False or "pricing" in item:
             continue
         if "whisper" in model_id.lower():
             continue
@@ -200,7 +199,7 @@ def parse_openai_models(
                 supports_structured_output=True,
                 supports_tools=True,
                 supports_streaming=True,
-                privacy_safe=delivery == "local",
+                privacy_safe=False,
                 terms=terms,
                 networking_quality=0.75 if delivery == "hosted" else 0.70,
                 structured_reliability=0.82 if provider == "groq" else 0.75,
@@ -211,7 +210,7 @@ def parse_openai_models(
 
 
 def parse_gemini_models(payload: object) -> tuple[ModelSpec, ...]:
-    """Parse Gemini GET /v1beta/models and allowlist free-tier Flash chat models."""
+    """Parse Gemini GET /v1beta/models and identify candidate Flash chat models."""
     if not isinstance(payload, dict):
         return ()
     raw_models = payload.get("models")
@@ -225,7 +224,7 @@ def parse_gemini_models(payload: object) -> tuple[ModelSpec, ...]:
         if not isinstance(raw_name, str) or not raw_name.startswith("models/"):
             continue
         model_id = raw_name.removeprefix("models/")
-        if not model_id.startswith(VERIFIED_GEMINI_FREE_PREFIXES):
+        if not model_id.startswith(GEMINI_CHAT_PREFIXES):
             continue
         methods = item.get("supportedGenerationMethods")
         if not isinstance(methods, list) or "generateContent" not in methods:
@@ -243,7 +242,7 @@ def parse_gemini_models(payload: object) -> tuple[ModelSpec, ...]:
                 supports_tools=True,
                 supports_streaming=False,
                 privacy_safe=False,
-                terms=hosted_free_terms(),
+                terms=unverified_terms("hosted"),
                 networking_quality=0.80,
                 structured_reliability=0.88,
                 tool_reliability=0.82,

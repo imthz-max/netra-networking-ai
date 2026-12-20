@@ -94,6 +94,7 @@ async def test_live_policy_change_stops_model_and_keeps_diagnostics(
 ) -> None:
     settings = Settings(local_model="/test/weights.gguf")
     terms = gateway._LOCAL_TERMS
+    assert terms.prices is not None
     now = datetime.now(UTC)
     changes: dict[str, dict[str, object]] = {
         "expired": {"free_until": now},

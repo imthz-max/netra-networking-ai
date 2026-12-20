@@ -3,9 +3,16 @@
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
+from netra.audit import Reason
 from netra.llm.base import LLMRequest, ModelSpec, ProviderAdapter
 from netra.llm.circuit_breaker import CircuitBreaker, ProviderStats
+from netra.llm.providers.llama_local import MODEL_ID, LlamaLocalAdapter
+from netra.llm.providers.synthetic import SyntheticAdapter
 from netra.policies import PolicyEngine
+
+# Only audited offline implementations can run. Exact types exclude subclasses
+# that replace the worker with a network call. SyntheticAdapter never does I/O.
+_OFFLINE_ADAPTERS = (LlamaLocalAdapter, SyntheticAdapter)
 
 
 def _policy_provider_name(adapter_name: str) -> str:
@@ -19,12 +26,36 @@ class ModelRouter:
         self._policy = policy
         self._breaker = breaker
 
+    def denial(
+        self,
+        adapter: ProviderAdapter,
+        now: datetime,
+        window: timedelta,
+        spec: ModelSpec | None = None,
+    ) -> Reason | None:
+        provider = _policy_provider_name(adapter.name)
+        if denied := self._policy.check_model_terms(
+            adapter.terms(), provider=provider, now=now, window=window
+        ):
+            return denied
+        if type(adapter) not in _OFFLINE_ADAPTERS or adapter.delivery != "local":
+            return Reason.UNTRUSTED
+        if spec is None:
+            return None
+        if (
+            spec.provider != adapter.name
+            or spec.engine != adapter.engine
+            or spec.delivery != adapter.delivery
+            or (isinstance(adapter, LlamaLocalAdapter) and spec.model_id != MODEL_ID)
+        ):
+            return Reason.UNTRUSTED
+        return self._policy.check_model_terms(spec.terms, provider=provider, now=now, window=window)
+
     def rank(
         self,
         request: LLMRequest,
         adapters: Mapping[str, ProviderAdapter],
         *,
-        discovered: Mapping[str, tuple[ModelSpec, ...]],
         used_calls: Mapping[str, int],
         daily_limit: int,
         stats: Mapping[str, ProviderStats],
@@ -32,6 +63,8 @@ class ModelRouter:
         privacy_required: bool,
         max_candidates: int = 4,
     ) -> tuple[tuple[ProviderAdapter, ModelSpec], ...]:
+        if max_candidates <= 0:
+            return ()
         window = timedelta(seconds=request.timeout_seconds)
         scored: list[tuple[float, int, ProviderAdapter, ModelSpec]] = []
         seen_providers: set[str] = set()
@@ -39,18 +72,16 @@ class ModelRouter:
         for index, (name, adapter) in enumerate(adapters.items()):
             if name == "python" or name in seen_providers:
                 continue
-            policy_name = _policy_provider_name(name)
-            if self._policy.check_model_terms(
-                adapter.terms(), provider=policy_name, now=now, window=window
-            ):
+            if name != adapter.name or self.denial(adapter, now, window):
                 continue
             if self._breaker.is_open(name):
                 continue
             if daily_limit <= 0 or used_calls.get(name, 0) >= daily_limit:
                 continue
 
-            catalog = discovered.get(name) or adapter.models()
-            eligible = self._pick_model(request, catalog, privacy_required=privacy_required)
+            catalog = adapter.models()
+            verified = tuple(m for m in catalog if self.denial(adapter, now, window, m) is None)
+            eligible = self._pick_model(request, verified, privacy_required=privacy_required)
             if eligible is None:
                 continue
 
@@ -65,7 +96,7 @@ class ModelRouter:
             scored.append((score, -index, adapter, eligible))
 
         scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return tuple((adapter, spec) for _, _, adapter, spec in scored[: max(1, max_candidates)])
+        return tuple((adapter, spec) for _, _, adapter, spec in scored[:max_candidates])
 
     def _pick_model(
         self,

@@ -12,10 +12,9 @@ from netra.llm.base import LLMRequest, LLMResponse, ModelSpec, ProviderHealth, T
 from netra.llm.contracts import Engine
 from netra.llm.providers.transport import request_json, stream_lines
 from netra.llm.registry import (
-    hosted_free_terms,
-    local_terms,
     parse_openai_models,
     parse_openrouter_models,
+    unverified_terms,
 )
 from netra.policy import Terms
 
@@ -42,7 +41,7 @@ class OpenAICompatibleAdapter:
         self._api_key_env = api_key_env
         self._require_free_suffix = require_free_suffix
         self._disable_openrouter_fallbacks = disable_openrouter_fallbacks
-        self._terms = terms or (local_terms() if delivery == "local" else hosted_free_terms())
+        self._terms = terms or unverified_terms(delivery)
 
     @property
     def name(self) -> str:
@@ -82,7 +81,7 @@ class OpenAICompatibleAdapter:
                 supports_structured_output=True,
                 supports_tools=True,
                 supports_streaming=True,
-                privacy_safe=self._local_only,
+                privacy_safe=False,
                 terms=self._terms,
                 networking_quality=0.75 if self._delivery == "hosted" else 0.70,
                 structured_reliability=0.80,

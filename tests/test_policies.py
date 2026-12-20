@@ -1,7 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -231,7 +230,10 @@ def test_option_b_hosted_model_policy_enforcement() -> None:
         }
     )
     opted_engine = PolicyEngine(opted_settings)
-    assert opted_engine.check_model_terms(_hosted_terms(), provider="groq", now=NOW) is None
+    assert (
+        opted_engine.check_model_terms(_hosted_terms(), provider="groq", now=NOW)
+        == Reason.UNTRUSTED
+    )
     assert (
         opted_engine.check_model_terms(_hosted_terms(), provider="openrouter", now=NOW)
         == Reason.POLICY
@@ -251,5 +253,5 @@ def test_option_b_hosted_model_policy_enforcement() -> None:
         opted_engine.check_model_terms(_hosted_terms(), provider="groq", now=NOW)
         == Reason.EMERGENCY_STOP
     )
-    assert cost_status(hosted_inference=True)["max_api_spend_usd"] == "0.00"
-    assert cast(bool, cost_status(hosted_inference=True)["paid_fallback"]) is False
+    assert cost_status()["max_api_spend_usd"] == "0.00"
+    assert cost_status()["paid_fallback"] is cost_status()["hosted_inference"] is False

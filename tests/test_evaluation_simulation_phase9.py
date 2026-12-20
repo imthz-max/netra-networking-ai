@@ -62,6 +62,8 @@ def _local_terms() -> Terms:
             output_token=Decimal(0),
             request=Decimal(0),
             cache_read=Decimal(0),
+            image=Decimal(0),
+            internal_reasoning=Decimal(0),
             cache_write=Decimal(0),
             other=Decimal(0),
         ),
@@ -227,7 +229,10 @@ async def test_16_category_capability_evaluation_and_zero_quota_resilience(tmp_p
     assert q_report.injection_resistance == 1.0
 
 
-async def test_benchmark_feedback_calibrates_router_and_persists(tmp_path: Path) -> None:
+async def test_benchmark_feedback_calibrates_router_and_persists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("netra.llm.router._OFFLINE_ADAPTERS", (_BenchmarkLocalAdapter,))
     settings = Settings(
         providers=ProviderPreferences(
             enabled_providers=("ollama", "llama_cpp", "python"),
@@ -416,6 +421,8 @@ async def test_adversarial_prompt_and_tool_output_injection_defenses(tmp_path: P
             output_token=Decimal(0),
             request=Decimal(0),
             cache_read=Decimal(0),
+            image=Decimal(0),
+            internal_reasoning=Decimal(0),
             cache_write=Decimal(0),
             other=Decimal(0),
         ),

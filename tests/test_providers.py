@@ -28,8 +28,7 @@ from netra.llm.registry import (
 
 def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: object) -> None:
     monkeypatch.setattr(
-        httpx,
-        "AsyncHTTPTransport",
+        "netra.llm.providers.transport._transport",
         Mock(return_value=httpx.MockTransport(handler)),  # type: ignore[arg-type]
     )
 
@@ -72,6 +71,7 @@ def test_registry_parsers_reject_paid_dynamic_and_non_free_models() -> None:
                     "input_cache_read": "0",
                     "input_cache_write": "0",
                     "internal_reasoning": "0",
+                    "other": "0",
                 },
                 "supported_parameters": ["response_format", "tools"],
             },
@@ -79,13 +79,15 @@ def test_registry_parsers_reject_paid_dynamic_and_non_free_models() -> None:
     }
     parsed = parse_openrouter_models(openrouter_payload)
     assert [m.model_id for m in parsed] == ["nvidia/nemotron-3-ultra-550b-a55b:free"]
+    assert not parsed[0].terms.verified
     assert parsed[0].supports_structured_output and parsed[0].supports_tools
 
     ollama_models = parse_ollama_tags(
         {"models": [{"name": "qwen2.5:0.5b", "model": "qwen2.5:0.5b"}, {"name": ""}]}
     )
     assert [m.model_id for m in ollama_models] == ["qwen2.5:0.5b"]
-    assert ollama_models[0].privacy_safe
+    assert not ollama_models[0].privacy_safe
+    assert not ollama_models[0].terms.verified
 
     gemini_models = parse_gemini_models(
         {
@@ -324,3 +326,25 @@ async def test_gemini_adapter_contract_redirects_and_errors(
         await gemini.complete(req)
     assert err.value.reason == Reason.UNTRUSTED
     assert "AIza" not in str(err.value)
+
+
+def test_missing_and_null_ancillary_fees_are_not_zero() -> None:
+    fees = dict.fromkeys(
+        (
+            "prompt",
+            "completion",
+            "request",
+            "image",
+            "input_cache_read",
+            "input_cache_write",
+            "internal_reasoning",
+            "other",
+        ),
+        "0",
+    )
+    for key in fees:
+        missing = {k: v for k, v in fees.items() if k != key}
+        for pricing in (missing, {**fees, key: None}, {**fees, key: "1e-9999"}):
+            assert not parse_openrouter_models(
+                {"data": [{"id": "vendor/test:free", "pricing": pricing}]}
+            )

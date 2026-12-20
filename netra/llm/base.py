@@ -39,7 +39,7 @@ class TokenUsage(Contract):
 
 
 class ModelSpec(Contract):
-    """Metadata and verified zero-cost schedule for a candidate model."""
+    """Candidate metadata. Only the gateway can authorize a reviewed model."""
 
     provider: str = Field(min_length=1, max_length=64)
     engine: Engine

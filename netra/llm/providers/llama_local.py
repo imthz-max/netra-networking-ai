@@ -1,5 +1,6 @@
 """Adapter wrapping the isolated in-process llama.cpp GGUF classifier."""
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -12,6 +13,8 @@ from netra.llm.base import LLMRequest, LLMResponse, ModelSpec, ProviderHealth, T
 from netra.llm.contracts import Engine
 from netra.llm.registry import local_terms
 from netra.policy import Terms
+
+MODEL_ID = "qwen2.5-0.5b-instruct-q4_k_m"
 
 
 class LlamaLocalAdapter:
@@ -41,7 +44,7 @@ class LlamaLocalAdapter:
             ModelSpec(
                 provider="llama_cpp",
                 engine="qwen-local",
-                model_id="qwen2.5-0.5b-instruct-q4_k_m",
+                model_id=MODEL_ID,
                 delivery="local",
                 context_window=local.CONTEXT,
                 supports_structured_output=True,
@@ -58,14 +61,16 @@ class LlamaLocalAdapter:
     async def health(self) -> ProviderHealth:
         if not self._path or not local.available(self._path):
             return ProviderHealth(provider="llama_cpp", available=False, reason=Reason.UNAVAILABLE)
+        if not await asyncio.to_thread(local.verified_for_status, self._path):
+            return ProviderHealth(provider=self.name, available=False, reason=Reason.UNTRUSTED)
         return ProviderHealth(
             provider="llama_cpp",
             available=True,
-            discovered_models=("qwen2.5-0.5b-instruct-q4_k_m",),
+            discovered_models=(MODEL_ID,),
         )
 
     async def discover_models(self) -> tuple[ModelSpec, ...]:
-        return self.models() if local.available(self._path) else ()
+        return self.models() if (await self.health()).available else ()
 
     async def complete(self, request: LLMRequest, *, model_id: str | None = None) -> LLMResponse:
         if not self._path or not local.available(self._path):
@@ -78,7 +83,7 @@ class LlamaLocalAdapter:
         return LLMResponse(
             provider="llama_cpp",
             engine="qwen-local",
-            model_id=model_id or "qwen2.5-0.5b-instruct-q4_k_m",
+            model_id=model_id or MODEL_ID,
             content=raw,
             parsed=parsed_obj,
             usage=TokenUsage(),

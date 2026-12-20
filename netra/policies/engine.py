@@ -45,9 +45,17 @@ class PolicyEngine:
             return Reason.POLICY
         if terms.delivery == "hosted" and not self.settings.providers.allow_hosted_free_tiers:
             return Reason.HOSTED_OPT_IN_REQUIRED
-        return terms.denial(
+        denied = terms.denial(
             now, window, allow_hosted=self.settings.providers.allow_hosted_free_tiers
         )
+
+        # No hosted account/model pair has an independently verified hard stop.
+        # Opt-in and an adapter-provided price schedule cannot establish trust.
+        if denied is not None:
+            return denied
+        if terms.delivery != "local" or provider not in {"python", "llama_cpp", "ollama"}:
+            return Reason.UNTRUSTED
+        return None
 
     def check_tool(
         self,

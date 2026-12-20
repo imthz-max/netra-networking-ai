@@ -11,6 +11,7 @@ import pytest
 from netra.audit import Reason
 from netra.config import Settings
 from netra.llm import gateway, local
+from netra.llm.base import ChatMessage, LLMRequest
 from netra.llm.contracts import Intent
 from netra.llm.gateway import Gateway
 
@@ -63,6 +64,7 @@ async def test_denied_before_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generate: AsyncMock, option: str
 ) -> None:
     terms = gateway._LOCAL_TERMS
+    assert terms.prices is not None
     changes: dict[str, dict[str, object]] = {
         "paid": {"prices": terms.prices.model_copy(update={"output_token": Decimal("1e-99")})},
         "hosted": {"delivery": "hosted"},
@@ -204,4 +206,35 @@ async def test_do_not_pass_secrets_to_model(
     route = await gw.classify(f"DNS failed. {sensitive}")
     assert route.reason == Reason.POLICY and route.intent == Intent.DNS
     assert "private" not in route.model_dump_json()
+    generate.assert_not_called()
+
+
+async def test_structured_calls_share_gguf_quota_and_expiry(
+    tmp_path: Path, generate: AsyncMock
+) -> None:
+    now = NOW
+    gw = Gateway(
+        Settings(local_model=FILE, daily_calls=1, local_disable_at=NOW + timedelta(days=1)),
+        data_dir=tmp_path,
+        now=lambda: now,
+    )
+    req = LLMRequest(messages=(ChatMessage(role="user", content=QUESTION),))
+    assert (await gw.complete(req)).engine == "qwen-local"
+    assert (await gw.classify(QUESTION)).reason == Reason.QUOTA
+    exhausted = await gw.complete(req, use_cache=False)
+    assert exhausted.engine == "python" and exhausted.reason == Reason.QUOTA
+    now += timedelta(days=1)
+    expired = await gw.complete(req)
+    assert expired.engine == "python" and expired.reason == Reason.EXPIRED
+    assert (await gw.provider_health())["llama_cpp"].reason == Reason.EXPIRED
+    generate.assert_awaited_once()
+
+
+async def test_mismatched_digest_never_advertised(
+    tmp_path: Path, generate: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(local, "verified_for_status", lambda _: False)
+    gw = Gateway(Settings(local_model=FILE), data_dir=tmp_path)
+    assert (await gw.provider_health())["llama_cpp"].reason == Reason.UNTRUSTED
+    assert set(await gw.discover_models()) == {"python"}
     generate.assert_not_called()

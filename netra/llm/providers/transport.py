@@ -1,4 +1,4 @@
-"""Single reviewed HTTP transport for local and opt-in zero-cost LLM providers."""
+"""HTTP provider protocol codecs. Network transport is disabled."""
 
 import asyncio
 import json
@@ -53,6 +53,15 @@ def _map_status(status_code: int) -> Reason:
     return Reason.UNAVAILABLE
 
 
+def _transport() -> httpx.AsyncBaseTransport:
+    """No HTTP runtime has independent proof of a non-billable execution boundary.
+
+    Keep the protocol codecs testable with an in-memory transport. Never construct
+    a network client for discovery, health, streaming or inference.
+    """
+    raise ProviderUnavailableError("HTTP inference is unverified", reason=Reason.UNTRUSTED)
+
+
 async def request_json(
     method: str,
     url: str,
@@ -67,7 +76,7 @@ async def request_json(
     req_headers = {"Accept": "application/json", **(dict(headers) if headers else {})}
     request = httpx.Request(method, url, headers=req_headers, json=payload)
     try:
-        async with httpx.AsyncHTTPTransport(trust_env=False, retries=0) as transport:
+        async with _transport() as transport:
             async with asyncio.timeout(timeout_seconds):
                 response = await transport.handle_async_request(request)
                 try:
@@ -120,7 +129,7 @@ async def stream_lines(
     request = httpx.Request("POST", url, headers=req_headers, json=payload)
     total_bytes = 0
     try:
-        async with httpx.AsyncHTTPTransport(trust_env=False, retries=0) as transport:
+        async with _transport() as transport:
             async with asyncio.timeout(timeout_seconds):
                 response = await transport.handle_async_request(request)
                 try:

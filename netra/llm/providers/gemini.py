@@ -11,7 +11,7 @@ from netra.core.exceptions import ProviderUnavailableError
 from netra.llm.base import LLMRequest, LLMResponse, ModelSpec, ProviderHealth, TokenUsage, ToolCall
 from netra.llm.contracts import Engine
 from netra.llm.providers.transport import request_json
-from netra.llm.registry import hosted_free_terms, parse_gemini_models
+from netra.llm.registry import parse_gemini_models, unverified_terms
 from netra.policy import Terms
 
 
@@ -33,7 +33,7 @@ class GeminiAdapter:
     ) -> None:
         self._base_url = "https://generativelanguage.googleapis.com/v1beta"
         self._default_model = default_model
-        self._terms = terms or hosted_free_terms()
+        self._terms = terms or unverified_terms("hosted")
 
     @property
     def name(self) -> str:

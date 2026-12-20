@@ -264,6 +264,8 @@ class _StubModelAdapter:
                 output_token=Decimal(0),
                 request=Decimal(0),
                 cache_read=Decimal(0),
+                image=Decimal(0),
+                internal_reasoning=Decimal(0),
                 cache_write=Decimal(0),
                 other=Decimal(0),
             ),
@@ -313,7 +315,10 @@ class _StubModelAdapter:
         return _gen()
 
 
-async def test_independent_model_cannot_override_measurements(tmp_path: Path) -> None:
+async def test_independent_model_cannot_override_measurements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("netra.llm.router._OFFLINE_ADAPTERS", (_StubModelAdapter,))
     settings = Settings.model_validate({"providers": {"enabled_providers": ["ollama", "python"]}})
     gw = Gateway(settings, data_dir=tmp_path)
 

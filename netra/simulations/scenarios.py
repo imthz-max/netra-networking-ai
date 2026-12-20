@@ -1,7 +1,6 @@
 """Comprehensive Phase 9 multi-agent, gateway, and tool-fault synthetic simulation suite."""
 
-from collections.abc import AsyncIterator, Mapping
-from decimal import Decimal
+from collections.abc import Mapping
 from enum import StrEnum, auto
 from pathlib import Path
 from typing import Final, Literal
@@ -18,13 +17,12 @@ from netra.config import (
     Settings,
     Targets,
 )
-from netra.core.exceptions import ProviderUnavailableError
 from netra.core.orchestrator import OrchestrationResult, Orchestrator
 from netra.core.task_manager import StepRunner
-from netra.llm.base import LLMRequest, LLMResponse, ModelSpec, ProviderHealth, TokenUsage
 from netra.llm.contracts import Engine
 from netra.llm.gateway import Gateway
-from netra.policy import Prices, Terms, cost_status
+from netra.llm.providers.synthetic import SyntheticAdapter
+from netra.policy import cost_status
 from netra.schemas.common import LifecycleState, Severity, VerificationStatus
 from netra.tools.contracts import ToolResult
 from netra.tools.executor import Executor
@@ -201,102 +199,6 @@ SCENARIO_EXPECTATIONS: Final[dict[AutonomousScenario, ScenarioExpectation]] = {
         expect_min_waves=1,
     ),
 }
-
-
-_SIM_LOCAL_TERMS: Final = Terms(
-    prices=Prices(
-        input_token=Decimal(0),
-        output_token=Decimal(0),
-        request=Decimal(0),
-        cache_read=Decimal(0),
-        cache_write=Decimal(0),
-        other=Decimal(0),
-    ),
-    delivery="local",
-    free_until=None,
-    verified_until=None,
-    requires_card=False,
-    paid_fallback=False,
-    verified=True,
-    hard_stop=True,
-)
-
-
-class _FaultyProviderAdapter:
-    """In-memory synthetic local provider used to test outage, invalid JSON, and rate limits."""
-
-    def __init__(self, mode: Literal["outage", "invalid_json", "rate_limit"]) -> None:
-        self._mode = mode
-
-    @property
-    def name(self) -> str:
-        return "ollama"
-
-    @property
-    def engine(self) -> Engine:
-        return "ollama"
-
-    @property
-    def delivery(self) -> Literal["local", "hosted"]:
-        return "local"
-
-    def terms(self) -> Terms:
-        return _SIM_LOCAL_TERMS
-
-    def models(self) -> tuple[ModelSpec, ...]:
-        return (
-            ModelSpec(
-                provider="ollama",
-                engine="ollama",
-                model_id="sim-local-test",
-                delivery="local",
-                context_window=4096,
-                supports_structured_output=True,
-                supports_tools=True,
-                supports_streaming=False,
-                privacy_safe=True,
-                terms=_SIM_LOCAL_TERMS,
-                networking_quality=0.95,
-                structured_reliability=0.95,
-                tool_reliability=0.95,
-            ),
-        )
-
-    async def health(self) -> ProviderHealth:
-        if self._mode == "outage":
-            return ProviderHealth(provider="ollama", available=False, reason=Reason.UNAVAILABLE)
-        if self._mode == "rate_limit":
-            return ProviderHealth(provider="ollama", available=False, reason=Reason.QUOTA)
-        return ProviderHealth(
-            provider="ollama", available=True, latency_ms=1.0, discovered_models=("sim-local-test",)
-        )
-
-    async def discover_models(self) -> tuple[ModelSpec, ...]:
-        return self.models()
-
-    async def complete(self, request: LLMRequest, *, model_id: str | None = None) -> LLMResponse:
-        if self._mode == "outage":
-            raise ProviderUnavailableError(
-                "Simulated local Ollama daemon outage", reason=Reason.UNAVAILABLE
-            )
-        if self._mode == "rate_limit":
-            raise ProviderUnavailableError("Simulated free quota rate limit", reason=Reason.QUOTA)
-        return LLMResponse(
-            provider="ollama",
-            engine="ollama",
-            model_id=model_id or "sim-local-test",
-            content="<<< NOT VALID JSON >>>",
-            usage=TokenUsage(prompt_tokens=12, completion_tokens=8, total_tokens=20),
-            latency_ms=4.0,
-        )
-
-    async def stream(
-        self, request: LLMRequest, *, model_id: str | None = None
-    ) -> AsyncIterator[str]:
-        raise ProviderUnavailableError(
-            "Streaming disabled in simulation", reason=Reason.UNAVAILABLE
-        )
-        yield ""  # pragma: no cover
 
 
 class ScenarioRunReport(Contract):
@@ -638,11 +540,11 @@ class AutonomousSimulationRunner:
         settings = self._build_settings(scenario)
         gateway = Gateway(settings, data_dir=scenario_dir)
         if scenario == AutonomousScenario.AI_PROVIDER_OUTAGE:
-            gateway.register_adapter(_FaultyProviderAdapter("outage"))
+            gateway.register_adapter(SyntheticAdapter("outage"))
         elif scenario == AutonomousScenario.INVALID_MODEL_OUTPUT:
-            gateway.register_adapter(_FaultyProviderAdapter("invalid_json"))
+            gateway.register_adapter(SyntheticAdapter("invalid_json"))
         elif scenario == AutonomousScenario.API_RATE_LIMITING:
-            gateway.register_adapter(_FaultyProviderAdapter("rate_limit"))
+            gateway.register_adapter(SyntheticAdapter("rate_limit"))
 
         executor = Executor(settings.targets, policy=gateway.policy)
         orchestrator = Orchestrator(gateway, executor, simulated=True)

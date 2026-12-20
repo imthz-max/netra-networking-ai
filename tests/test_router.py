@@ -4,123 +4,109 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-import httpx
 import pytest
 
 from netra.audit import Reason
 from netra.config import Settings
 from netra.core.exceptions import ProviderUnavailableError
+from netra.evaluation.runner import evaluate_capabilities
 from netra.llm.base import ChatMessage, LLMRequest
 from netra.llm.contracts import Classification, Intent
 from netra.llm.gateway import Gateway
-from netra.llm.providers import OpenAICompatibleAdapter
-from netra.llm.registry import hosted_free_terms
+from netra.llm.providers import OllamaAdapter, OpenAICompatibleAdapter
+from netra.llm.providers.synthetic import SyntheticAdapter
+from netra.llm.registry import local_terms, zero_prices
 from netra.policy import Prices, Terms
 
 NOW = datetime(2026, 12, 19, tzinfo=UTC)
 
 
-def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: object) -> None:
-    monkeypatch.setattr(
-        httpx,
-        "AsyncHTTPTransport",
-        Mock(return_value=httpx.MockTransport(handler)),  # type: ignore[arg-type]
-    )
-
-
-async def test_gateway_option_b_routing_fallback_and_privacy(
+async def test_opt_in_keys_and_catalogs_cannot_enable_http(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_1234567890")
-    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestKey1234567890")
-    seen_hosts: list[str] = []
-    seen_prompts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_hosts.append(request.url.host)
-        seen_prompts.append(request.content.decode())
-        if request.url.host == "api.groq.com":
-            return httpx.Response(429, json={"error": "rate limited"})
-        if request.url.host == "generativelanguage.googleapis.com":
-            return httpx.Response(
-                200,
-                json={
-                    "candidates": [{"content": {"parts": [{"text": '{"intent":"dns"}'}]}}],
-                    "usageMetadata": {
-                        "promptTokenCount": 5,
-                        "candidatesTokenCount": 2,
-                        "totalTokenCount": 7,
-                    },
-                },
+    for key in ("GROQ", "GEMINI", "OPENROUTER", "FREEAI", "KILO"):
+        monkeypatch.setenv(f"{key}_API_KEY", "test-only")
+    transport = Mock(side_effect=AssertionError("No HTTP even on discovery or benchmarks"))
+    monkeypatch.setattr("netra.llm.providers.transport._transport", transport)
+    settings = Settings.model_validate(
+        {
+            "providers": {
+                "allow_hosted_free_tiers": True,
+                "enabled_providers": [
+                    "python",
+                    "llama_cpp",
+                    "ollama",
+                    "groq",
+                    "gemini",
+                    "openrouter",
+                    "freeai",
+                    "kilo",
+                ],
+                "local_endpoint_url": "http://127.0.0.1:11434",
+            }
+        }
+    )
+    gw = Gateway(settings, data_dir=tmp_path, now=lambda: NOW)
+    gw.record_evaluation_score("groq", "classification", 1.0)
+    assert (await gw.status())["hosted_inference"] is False
+    assert set(await gw.discover_models()) == {"python"}
+    health = await gw.provider_health()
+    assert {k for k, v in health.items() if v.available} == {"python"}
+    assert health["groq"].reason == health["ollama"].reason == Reason.UNTRUSTED
+    assert (await gw.classify("DNS lookup failed from 192.168.1.50")).engine == "python"
+    for private in (True, False):
+        result = await gw.complete(
+            LLMRequest(
+                messages=(ChatMessage(role="user", content="DNS failure"),),
+                task_category="analysis",
+                require_privacy=private,
             )
-        return httpx.Response(500)
+        )
+        assert result.engine == "python"
+    await evaluate_capabilities(gw, held_out=True)
+    transport.assert_not_called()
 
-    _mock_transport(monkeypatch, handler)
-    settings = Settings.model_validate(
-        {
-            "providers": {
-                "allow_hosted_free_tiers": True,
-                "enabled_providers": ["python", "groq", "gemini"],
-                "send_sanitized_context_to_hosted": False,
-            }
-        }
+
+async def test_self_attested_local_adapter_cannot_run(tmp_path: Path) -> None:
+    settings = Settings.model_validate({"providers": {"enabled_providers": ["ollama"]}})
+    gw = Gateway(settings, data_dir=tmp_path)
+    adapter = OpenAICompatibleAdapter(
+        provider="ollama",
+        engine="ollama",
+        delivery="local",
+        base_url="http://127.0.0.1:11434",
+        default_model="unknown:free",
+        terms=local_terms(),
     )
+    adapter.complete = AsyncMock(side_effect=AssertionError("unverified"))  # type: ignore[method-assign]
+    gw.register_adapter(adapter)
+    assert (await gw.provider_health())["ollama"].reason == Reason.UNTRUSTED
+    assert (await gw.classify("Check DNS")).engine == "python"
+
+
+async def test_direct_http_transport_is_closed_even_for_streams() -> None:
+    req = LLMRequest(messages=(ChatMessage(role="user", content="Check DNS"),))
+    adapter = OllamaAdapter()
+    for call in (adapter.complete(req), adapter.discover_models()):
+        with pytest.raises(ProviderUnavailableError) as error:
+            await call
+        assert error.value.reason == Reason.UNTRUSTED
+    with pytest.raises(ProviderUnavailableError):
+        await anext(adapter.stream(req))
+
+
+async def test_gateway_never_loops_and_falls_back_to_python_on_all_failures(tmp_path: Path) -> None:
+    settings = Settings.model_validate({"providers": {"enabled_providers": ["python", "ollama"]}})
     gw = Gateway(settings, data_dir=tmp_path, now=lambda: NOW)
-    # Give Groq a higher evaluation score so it runs first, hits 429, and falls back.
-    gw.record_evaluation_score("groq", "classification", 0.99)
-    gw.record_evaluation_score("gemini", "classification", 0.80)
-
-    route = await gw.classify("DNS lookup failed from 192.168.1.50")
-    assert route.engine == "gemini" and route.intent == Intent.DNS
-    assert seen_hosts == ["api.groq.com", "generativelanguage.googleapis.com"]
-    assert "192.168.1.50" not in "".join(seen_prompts)
-    assert "[REDACTED_IP]" in seen_prompts[-1]
-
-    # Cached response returns without extra provider calls.
-    cached = await gw.classify("DNS lookup failed from 192.168.1.50")
-    assert cached.cached and cached.engine == "gemini"
-    assert len(seen_hosts) == 2
-
-    # Privacy-required requests skip hosted providers and fall back cleanly to Python/local.
-    req_private = LLMRequest(
-        messages=(ChatMessage(role="user", content="DNS check on 10.0.0.1"),),
-        task_category="analysis",
-        require_privacy=True,
-    )
-    private_resp = await gw.complete(req_private)
-    assert private_resp.engine == "python" and private_resp.reason == Reason.POLICY
-    assert len(seen_hosts) == 2
-
-
-async def test_gateway_never_loops_and_falls_back_to_python_on_all_failures(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_1234567890")
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return httpx.Response(503)
-
-    _mock_transport(monkeypatch, handler)
-    settings = Settings.model_validate(
-        {
-            "providers": {
-                "allow_hosted_free_tiers": True,
-                "enabled_providers": ["python", "groq"],
-            }
-        }
-    )
-    gw = Gateway(settings, data_dir=tmp_path, now=lambda: NOW)
-    route = await gw.classify("Why is my internet slow?", use_cache=False)
-    assert route.engine == "python" and route.intent == Intent.PERFORMANCE
-    assert route.reason == Reason.UNAVAILABLE
-    assert calls == 1
-
-    # Circuit breaker keeps Groq out until backoff expires, so second call immediately uses Python.
-    route2 = await gw.classify("Why is my internet slow?", use_cache=False)
-    assert route2.engine == "python" and calls == 1
+    adapter = SyntheticAdapter("outage")
+    calls = AsyncMock(wraps=adapter.complete)
+    adapter.complete = calls  # type: ignore[method-assign]
+    gw.register_adapter(adapter)
+    for _ in range(2):
+        route = await gw.classify("Why is my internet slow?", use_cache=False)
+        assert route.engine == "python" and route.intent == Intent.PERFORMANCE
+        assert route.reason == Reason.UNAVAILABLE
+    calls.assert_awaited_once()
 
 
 async def test_gateway_blocks_paid_or_expired_hosted_terms_and_emergency_stop(
@@ -135,7 +121,13 @@ async def test_gateway_blocks_paid_or_expired_hosted_terms_and_emergency_stop(
         }
     )
     gw = Gateway(settings, data_dir=tmp_path, now=lambda: NOW)
-    bad_terms = hosted_free_terms(
+    bad_terms = Terms(
+        prices=zero_prices(),
+        verified=True,
+        hard_stop=True,
+        delivery="hosted",
+        requires_card=False,
+        paid_fallback=False,
         free_until=NOW - timedelta(seconds=1),
         verified_until=NOW + timedelta(days=1),
     )
@@ -160,6 +152,8 @@ async def test_gateway_blocks_paid_or_expired_hosted_terms_and_emergency_stop(
             output_token=Decimal("0.0001"),
             request=Decimal("0"),
             cache_read=Decimal("0"),
+            image=Decimal(0),
+            internal_reasoning=Decimal(0),
             cache_write=Decimal("0"),
             other=Decimal("0"),
         ),
@@ -195,3 +189,46 @@ async def test_gateway_blocks_paid_or_expired_hosted_terms_and_emergency_stop(
     assert (await gw.status())["emergency_stopped"] is True
     assert json.loads(stopped.content) == {"intent": "dns"}
     assert ProviderUnavailableError("x", reason=Reason.TIMEOUT).reason == Reason.TIMEOUT
+
+
+@pytest.mark.parametrize("risk", ["paid", "expires_during_reservation", "wrong_engine"])
+async def test_model_terms_checked_independently_of_provider(
+    tmp_path: Path, risk: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = NOW
+    gw = Gateway(
+        Settings.model_validate({"providers": {"enabled_providers": ["ollama"]}}),
+        data_dir=tmp_path,
+        now=lambda: now,
+    )
+    adapter = SyntheticAdapter("outage")
+    spec = adapter.models()[0]
+    if risk == "paid":
+        prices = zero_prices().model_copy(update={"image": Decimal("1e-200")})
+        spec = spec.model_copy(update={"terms": spec.terms.model_copy(update={"prices": prices})})
+    elif risk == "wrong_engine":
+        spec = spec.model_copy(update={"engine": "groq"})
+    else:
+        expiry = NOW + timedelta(seconds=21)
+        spec = spec.model_copy(
+            update={"terms": spec.terms.model_copy(update={"free_until": expiry})}
+        )
+
+    async def reserve(*args: object) -> bool:
+        nonlocal now
+        assert risk == "expires_during_reservation"
+        now += timedelta(seconds=1)
+        return True
+
+    monkeypatch.setattr(gw._quota_manager, "reserve", reserve)
+    monkeypatch.setattr(adapter, "models", lambda: (spec,))
+    monkeypatch.setattr(
+        adapter, "complete", AsyncMock(side_effect=AssertionError("must not dispatch"))
+    )
+    gw.register_adapter(adapter)
+    result = await gw.complete(
+        LLMRequest(messages=(ChatMessage(role="user", content="Check DNS"),))
+    )
+    assert result.engine == "python"
+    if risk == "expires_during_reservation":
+        assert result.reason == Reason.EXPIRED

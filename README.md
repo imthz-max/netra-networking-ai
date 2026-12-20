@@ -45,9 +45,10 @@ quotas stay consistent. Never place credentials in prompts or CLI arguments.
 
 ## Inference and cost
 
-The project targets **$0.00 in API spending**. Keep hosted providers disabled
-for strict zero-cost operation. The default configuration uses deterministic
-Python and can use a local, checksum-verified GGUF model if configured.
+NETRA enforces a **$0.00 API spending limit**. It uses deterministic Python
+by default and optionally runs a pinned GGUF classifier in an isolated llama.cpp
+worker. If verification fails, a deadline expires, or the daily quota runs out,
+NETRA continues in Python.
 
 ```toml
 [providers]
@@ -55,14 +56,9 @@ allow_hosted_free_tiers = false
 enabled_providers = ["python", "llama_cpp"]
 ```
 
-Optional HTTP adapters support Ollama and llama.cpp on loopback. Use only a
-local runtime you control that processes requests on-device.
-
-Hosted adapters require explicit opt-in. The current registry can assign
-zero prices and a shared review deadline without verifying every model's fees
-or account-specific terms. A free label or dashboard spending cap cannot
-guarantee that an external provider will never charge you. See the
-[policy design](docs/zero-cost.md) for the intended checks.
+Hosted providers and loopback HTTP servers are blocked, including discovery
+and streaming. Existing provider settings remain readable and cannot override
+the block. See [inference eligibility](docs/zero-cost.md) for details.
 
 ## Multi-agent investigation, memory & monitoring
 
@@ -82,9 +78,9 @@ guarantee that an external provider will never charge you. See the
 ## CLI commands
 
 Run live diagnostics only on systems you are authorized to check. The dashboard's
-Overview form uses the standard investigation workflow. Use the CLI with
-`--autonomous` to run a multi-agent investigation.
-
+**Investigate** button runs the autonomous engine and opens its decision, checked
+evidence and recommendations. Reopen the report in **Investigations**. The CLI
+equivalent is `investigate --autonomous`. The standard API and simulations remain available.
 
 ```sh
 .venv/bin/python -m netra status

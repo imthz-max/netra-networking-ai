@@ -104,6 +104,7 @@ export interface IncidentItem {
 }
 
 export interface AutonomousInvestigationSummary {
+  created_at: string;
   id: string;
   intent: string;
   state: string;
@@ -151,6 +152,60 @@ export interface AutonomousDetail {
   hypotheses: FullDecisionPayload["suspected_root_causes"];
   evidence_count: number;
   resolved: boolean | null;
+}
+
+export interface ToolResult {
+  id: string;
+  timestamp: string;
+  tool: string;
+  status: string;
+  data: Record<string, unknown> | null;
+  simulated: boolean;
+}
+
+export type AutonomousReport = Pick<
+  AutonomousDetail,
+  "id" | "state" | "intent" | "simulated" | "decision" | "resolved"
+> & {
+  results: ToolResult[];
+};
+
+type InvestigationResponse = Omit<AutonomousReport, "id" | "resolved"> & {
+  investigation_id: string;
+};
+
+export async function investigate(
+  token: string,
+  objective: string,
+): Promise<AutonomousReport> {
+  const question = objective.trim();
+  if (!question || new TextEncoder().encode(question).length > 500) {
+    throw new RequestError(422);
+  }
+  const { investigation_id, state, intent, decision, simulated, results } =
+    await request<InvestigationResponse>(token, "investigations/autonomous", {
+      objective: question,
+    });
+  return {
+    id: investigation_id,
+    state,
+    intent,
+    decision,
+    simulated,
+    results,
+    resolved: null,
+  };
+}
+
+export async function loadInvestigation(
+  token: string,
+  id: string,
+): Promise<AutonomousReport> {
+  const [detail, results] = await Promise.all([
+    request<AutonomousDetail>(token, `investigations/${id}`),
+    request<ToolResult[]>(token, `investigations/${id}/evidence`),
+  ]);
+  return { ...detail, results };
 }
 
 export interface BusEventItem {

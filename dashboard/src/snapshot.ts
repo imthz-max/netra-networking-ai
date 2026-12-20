@@ -1,10 +1,14 @@
-import type { Report } from "./api";
+import type { Report, ToolResult } from "./api";
 
 // Each successful tool serializes every metrics field. The unrelated fields
 // contain null, so merging entire records would erase earlier observations.
-export function snapshotRows(evidence: Report["observations"]["evidence"]) {
-  const reading = (tool: string) =>
-    evidence.find((e) => e.tool === tool && e.status === "ok")?.metrics;
+export function snapshotRows(
+  evidence: Report["observations"]["evidence"] | ToolResult[],
+) {
+  const reading = (tool: string) => {
+    const match = evidence.find((e) => e.tool === tool && e.status === "ok");
+    return match && ("metrics" in match ? match.metrics : match.data);
+  };
   const interfaces = reading("interfaces");
   const route = reading("route")?.default_route;
   const dns = reading("dns");

@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Cpu,
   FlaskConical,
-  GitBranch,
   Network,
   Pause,
   Play,
@@ -18,7 +17,7 @@ import {
 import type {
   ApprovalItem,
   AuditItem,
-  AutonomousDetail,
+  AutonomousReport,
   AutonomousInvestigationSummary,
   BusEventItem,
   IncidentItem,
@@ -265,18 +264,10 @@ export function TopologyPage({
 
 export function IncidentCenterPanel({
   incidents,
-  autoList,
-  selectedDetail,
-  onSelect,
-  onFeedback,
   onRunAutoSim,
   busy,
 }: {
   incidents: IncidentItem[];
-  autoList: AutonomousInvestigationSummary[];
-  selectedDetail: AutonomousDetail | null;
-  onSelect: (id: string) => void;
-  onFeedback: (id: string, resolved: boolean) => void;
   onRunAutoSim: () => void;
   busy: string;
 }) {
@@ -333,80 +324,118 @@ export function IncidentCenterPanel({
           </div>
         )}
       </section>
-
-      {autoList.length > 0 && (
-        <section className="panel">
-          <h2>
-            <GitBranch />
-            Autonomous investigations
-          </h2>
-          <div className="examples">
-            {autoList.slice(0, 8).map((inv) => (
-              <button
-                type="button"
-                key={inv.id}
-                onClick={() => onSelect(inv.id)}
-                disabled={!!busy}
-              >
-                {label(inv.intent)} · {inv.id.slice(0, 8)} (
-                {inv.simulated ? "Sim" : "Live"})
-              </button>
-            ))}
-          </div>
-          {selectedDetail && selectedDetail.decision && (
-            <div className="detail">
-              <div className="cluster">
-                <span className={`tag ${selectedDetail.decision.severity}`}>
-                  {label(selectedDetail.decision.severity)}
-                </span>
-                <span className="tag">
-                  {label(selectedDetail.decision.verification_status)}
-                </span>
-                <code>
-                  Confidence{" "}
-                  {(selectedDetail.decision.confidence_estimate * 100).toFixed(
-                    0,
-                  )}
-                  %
-                </code>
-                {selectedDetail.simulated && (
-                  <span className="sim tag">Simulation</span>
-                )}
-              </div>
-              <p>{selectedDetail.decision.incident_summary}</p>
-              {selectedDetail.decision.suspected_root_causes.map((h) => (
-                <section key={h.explanation}>
-                  <p>
-                    <b>{h.explanation}</b> ({(h.confidence * 100).toFixed(0)}%)
-                  </p>
-                  <small>Alternative: {h.alternative}</small>
-                  <small>Recommendation: {h.action}</small>
-                </section>
-              ))}
-              {selectedDetail.state === "completed" && (
-                <div className="cluster" style={{ marginTop: 12 }}>
-                  <button
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => onFeedback(selectedDetail.id, true)}
-                  >
-                    <CheckCircle2 />
-                    Mark resolved
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => onFeedback(selectedDetail.id, false)}
-                  >
-                    Mark unresolved
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      )}
     </>
+  );
+}
+
+export function AutonomousDecision({
+  report,
+  busy,
+  onFeedback,
+}: {
+  report: AutonomousReport;
+  busy: string;
+  onFeedback: (resolved: boolean) => void;
+}) {
+  const { decision, state, results, simulated } = report;
+  return (
+    <div className="detail">
+      <div className="cluster">
+        <span className={simulated ? "sim tag" : "tag"}>
+          {simulated ? "Simulation" : "Live"}
+        </span>
+        <span className="tag">{label(state)}</span>
+        <code>
+          {label(report.intent)} · #{report.id.slice(0, 8)}
+        </code>
+      </div>
+      {!decision && (
+        <p>
+          {state === "waiting_for_approval"
+            ? "Approval is required before more checks can run."
+            : "This run ended without a decision."}
+        </p>
+      )}
+      {decision && (
+        <>
+          <h2>{decision.incident_summary}</h2>
+          <div className="cluster">
+            <span className={`tag ${decision.severity}`}>
+              {label(decision.severity)}
+            </span>
+            <span className="tag">{label(decision.verification_status)}</span>
+            <code>
+              Confidence {(decision.confidence_estimate * 100).toFixed(0)}%
+            </code>
+          </div>
+          {decision.human_approval_required && (
+            <p>Further action requires approval.</p>
+          )}
+          {decision.confirmed_facts.length > 0 && (
+            <section>
+              <h3>Confirmed facts</h3>
+              {decision.confirmed_facts.map((fact) => (
+                <p key={fact}>{fact}</p>
+              ))}
+            </section>
+          )}
+          {decision.suspected_root_causes.length > 0 && (
+            <h3>Possible causes</h3>
+          )}
+          {decision.suspected_root_causes.map((h) => (
+            <section key={h.explanation}>
+              <b>{h.explanation}</b> ({(h.confidence * 100).toFixed(0)}%)
+              <p>Alternative · {h.alternative}</p>
+              <p>Next step · {h.action}</p>
+            </section>
+          ))}
+          {decision.missing_information.length > 0 && (
+            <section>
+              <h3>Missing information</h3>
+              {decision.missing_information.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </section>
+          )}
+          {decision.recommended_actions.length > 0 && (
+            <section>
+              <h3>Recommendations</h3>
+              {decision.recommended_actions.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </section>
+          )}
+        </>
+      )}
+      <h3>Checks</h3>
+      {!results.length && <p>No checks ran.</p>}
+      {results.map((r) => (
+        <div className="row" key={r.id}>
+          <b>{label(r.tool)}</b>
+          <span>{label(r.status)}</span>
+          <code>#{r.id.slice(0, 8)}</code>
+        </div>
+      ))}
+      {state === "completed" && (
+        <div className="cluster">
+          <button
+            type="button"
+            disabled={!!busy || report.resolved === true}
+            onClick={() => onFeedback(true)}
+          >
+            <CheckCircle2 />
+            {report.resolved === true ? "Resolved" : "Mark resolved"}
+          </button>
+          <button
+            type="button"
+            disabled={!!busy || report.resolved === false}
+            onClick={() => onFeedback(false)}
+          >
+            {report.resolved === false ? "Unresolved" : "Mark unresolved"}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -504,7 +533,7 @@ export function ModelIntelligencePage({
         <div className="row">
           <h2>
             <Cpu />
-            Provider health & free tier status ($0.00 cap)
+            Provider health · $0.00 API cap
           </h2>
           <button type="button" onClick={onEvaluate} disabled={!!busy}>
             Run held-out evaluation

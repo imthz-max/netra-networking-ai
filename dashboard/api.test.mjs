@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { request, takeToken, RequestError } from "./src/api.ts";
+import {
+  investigate,
+  loadInvestigation,
+  request,
+  takeToken,
+  RequestError,
+} from "./src/api.ts";
 import { snapshotRows } from "./src/snapshot.ts";
 
 test("the one-time fragment is removed before requests", () => {
@@ -126,4 +132,62 @@ test("expanded phase 8 routes use same-origin bearer auth cleanly", async (t) =>
   });
   const res = await request("test-value", "topology");
   assert.deepEqual(res.devices, []);
+});
+
+test("Investigate posts one trimmed autonomous objective and preserves incomplete decisions", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push(url);
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), { objective: "Check DNS" });
+    assert.equal(init.headers.Authorization, "Bearer test-value");
+    return Response.json({
+      investigation_id: "run-1",
+      simulated: false,
+      state: "waiting_for_approval",
+      intent: "dns",
+      results: [],
+      decision: null,
+    });
+  });
+  const report = await investigate("test-value", "  Check DNS  ");
+  assert.equal(report.id, "run-1");
+  assert.equal(report.state, "waiting_for_approval");
+  assert.equal(report.decision, null);
+  await assert.rejects(investigate("test-value", " "), RequestError);
+  await assert.rejects(
+    investigate("test-value", "🙂".repeat(126)),
+    RequestError,
+  );
+  assert.deepEqual(calls, ["/api/v1/investigations/autonomous"]);
+});
+
+test("an autonomous failure never retries the standard endpoint", async (t) => {
+  const mock = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("private", { status: 409 }),
+  );
+  await assert.rejects(investigate("test-value", "Check DNS"), { code: 409 });
+  assert.equal(mock.mock.callCount(), 1);
+});
+
+test("saved autonomous reports load their own evidence and snapshot fields", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method, "GET");
+    if (url === "/api/v1/investigations/run-1")
+      return Response.json({ id: "run-1", simulated: true });
+    assert.equal(url, "/api/v1/investigations/run-1/evidence");
+    return Response.json([
+      {
+        tool: "dns",
+        status: "ok",
+        data: { resolved: true, dns_ms: 0 },
+        simulated: true,
+      },
+    ]);
+  });
+  const report = await loadInvestigation("test-value", "run-1");
+  assert.equal(report.simulated, true);
+  assert.equal(snapshotRows(report.results)[2][1], "0.0 ms");
 });

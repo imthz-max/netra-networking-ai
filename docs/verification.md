@@ -62,6 +62,14 @@ npm run format:check
 npm run build
 ```
 
+For the browser check, run `node dashboard/smoke.mjs` from the project root
+with Chrome installed, a temporary loopback NETRA instance, and its
+`NETRA_API_TOKEN` in the environment. Set `NETRA_TEST_PORT` if the test
+instance uses a different port. This check writes simulation history. It
+intercepts the Investigate submission and substitutes an autonomous simulation
+before any live tool can run. The separate test in `tests/test_api.py` exercises
+the real autonomous endpoint using controlled tool outputs.
+
 ## Offline wheel & release verification
 
 Alembic migration scripts are bundled inside the package (`netra/database/alembic/`), and

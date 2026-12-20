@@ -1,5 +1,30 @@
 # Project state
 
+## develop · Inference enforcement
+
+Acceptance criteria include zero HTTP provider calls under explicit opt-in, rejection
+of unknown or nonzero fees, expiry checks after quota reservation and a shared GGUF
+quota across classification and structured calls. HTTP runtimes lack independent
+verification and remain disabled. Offline simulation adapters are for tests only.
+
+Verification included 293 passing pytest tests with two live tests deselected.
+Ruff lint, formatting and mypy passed. No live provider or model was contacted.
+
+## develop · Autonomous dashboard
+
+The Overview form submits one authenticated request to the autonomous endpoint.
+The dashboard displays the decision and the state for runs without a decision,
+opens saved reports from history, and keeps simulations labeled. The standard
+investigation API remains available.
+
+Verification included 294 passing Python tests with two live tests deselected,
+10 dashboard tests, Ruff lint and format checks, mypy, Prettier, TypeScript
+and a Vite production build. The isolated wheel passed all 14 scenarios.
+Headless Chrome passed desktop and mobile checks against a temporary loopback
+server. The browser test intercepted the autonomous POST and supplied a persisted
+simulation. A separate ASGI test ran the actual endpoint with controlled tools.
+No live network probes or provider requests were used.
+
 ## Current release
 
 2026-12-20. All phases (Phases 0–10) of the full multi-layered NETRA roadmap are complete

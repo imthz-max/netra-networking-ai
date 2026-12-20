@@ -11,7 +11,13 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import type { Entry, Report, Status } from "./api";
+import type {
+  Entry,
+  Report,
+  Status,
+  AutonomousInvestigationSummary,
+  ToolResult,
+} from "./api";
 import { snapshotRows } from "./snapshot";
 
 export function label(value: string) {
@@ -101,8 +107,8 @@ export function Modal({
   );
 }
 
-export function Mode({ report }: { report: Report }) {
-  return report.observations.simulated ? (
+function Mode({ simulated }: { simulated: boolean }) {
+  return simulated ? (
     <span className="sim tag">
       <FlaskConical /> Simulation
     </span>
@@ -212,7 +218,7 @@ export function Detail({ report }: { report: Report }) {
   return (
     <div className="detail">
       <div className="cluster">
-        <Mode report={report} />
+        <Mode simulated={report.observations.simulated} />
         <span className={"tag " + d.severity}>{label(d.severity)}</span>
         <code>#{short(obs.investigation_id)}</code>
       </div>
@@ -289,19 +295,45 @@ export function Detail({ report }: { report: Report }) {
 
 export function HistoryList({
   entries,
+  autonomous,
   open,
+  openAutonomous,
   more,
+  busy,
 }: {
   entries: Entry[] | null;
+  autonomous: AutonomousInvestigationSummary[];
   open: (r: Report) => void;
+  openAutonomous: (id: string) => void;
   more?: () => void;
+  busy: boolean;
 }) {
   const [filter, setFilter] = useState("all");
-  const rows = (entries ?? []).filter(
-    (e) =>
-      filter === "all" ||
-      (e.report &&
-        e.report.observations.simulated === (filter === "simulated")),
+  const history = [
+    ...(entries ?? []).map(({ id, report, updated, stage, outcome }) => ({
+      id,
+      updated,
+      simulated: report?.observations.simulated,
+      summary: report?.decision.summary ?? label(stage),
+      severity: report?.decision.severity,
+      subtitle: report ? label(report.observations.route.intent) : short(id),
+      outcome,
+      select: report ? () => open(report) : null,
+    })),
+    ...autonomous.map((run) => ({
+      id: run.id,
+      updated: run.updated_at,
+      simulated: run.simulated,
+      summary: label(run.intent) + " investigation",
+      severity: undefined,
+      subtitle: "Autonomous · " + label(run.state) + " · #" + short(run.id),
+      outcome:
+        run.resolved == null ? null : run.resolved ? "resolved" : "unresolved",
+      select: () => openAutonomous(run.id),
+    })),
+  ].sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
+  const rows = history.filter(
+    (row) => filter === "all" || row.simulated === (filter === "simulated"),
   );
   return (
     <section className="panel">
@@ -332,12 +364,12 @@ export function HistoryList({
           <b>
             {!entries
               ? "Connect to view investigations"
-              : entries.length
+              : history.length
                 ? "No matching investigations"
                 : "No investigations yet"}
           </b>
           <span>
-            {entries?.length
+            {history.length
               ? "Choose a different filter to see more reports."
               : "Completed reports and their evidence appear here."}
           </span>
@@ -345,38 +377,62 @@ export function HistoryList({
       )}
       {rows
         .slice(0, more ? 5 : undefined)
-        .map(({ id, report, stage, updated, outcome }) => (
-          <button
-            className="entry"
-            key={id}
-            onClick={() => report && open(report)}
-            disabled={!report}
-          >
-            <i className={report?.decision.severity} />
-            <span className="grow">
-              <b>{report?.decision.summary ?? label(stage)}</b>
-              <small>
-                {stamp(updated)} ·{" "}
-                {report ? label(report.observations.route.intent) : short(id)}
-                {outcome && " · " + label(outcome)}
-              </small>
-            </span>
-            {report && (
-              <>
-                <Mode report={report} />
-                <ChevronRight />
-              </>
-            )}
-          </button>
-        ))}
+        .map(
+          ({
+            id,
+            summary,
+            severity,
+            subtitle,
+            simulated,
+            select,
+            updated,
+            outcome,
+          }) => (
+            <button
+              className="entry"
+              key={id}
+              onClick={select ?? undefined}
+              disabled={busy || !select}
+            >
+              <i className={severity} />
+              <span className="grow">
+                <b>{summary}</b>
+                <small>
+                  {stamp(updated)} · {subtitle}
+                  {outcome && " · " + label(outcome)}
+                </small>
+              </span>
+              {simulated !== undefined && (
+                <>
+                  <Mode simulated={simulated} />
+                  <ChevronRight />
+                </>
+              )}
+            </button>
+          ),
+        )}
     </section>
   );
 }
 
-export function Snapshot({ entries }: { entries: Entry[] | null }) {
+export interface AutonomousSnapshot {
+  run: AutonomousInvestigationSummary;
+  evidence: ToolResult[];
+}
+export function Snapshot({
+  entries,
+  latest,
+}: {
+  entries: Entry[] | null;
+  latest: AutonomousSnapshot | null;
+}) {
   const row = entries?.find((e) => !!e.report);
   const report = row?.report;
-  const metrics = snapshotRows(report?.observations.evidence ?? []);
+  const metrics = snapshotRows(
+    latest?.evidence ?? report?.observations.evidence ?? [],
+  );
+  const simulated = latest?.run.simulated ?? report?.observations.simulated;
+  const updated = latest?.run.created_at ?? row?.updated;
   return (
     <section className="panel">
       <div className="row">
@@ -384,7 +440,7 @@ export function Snapshot({ entries }: { entries: Entry[] | null }) {
           <Activity />
           Latest snapshot
         </h2>
-        {report && <Mode report={report} />}
+        {simulated !== undefined && <Mode simulated={simulated} />}
       </div>
       <div className="stats">
         {metrics.map(([key, value]) => (
@@ -397,8 +453,8 @@ export function Snapshot({ entries }: { entries: Entry[] | null }) {
       <small>
         {!entries
           ? "Connect to view the latest measurements."
-          : row
-            ? stamp(row.updated) + " · Missing readings appear as dashes."
+          : updated
+            ? stamp(updated) + " · Missing readings appear as dashes."
             : "Run an investigation or simulation to see measurements."}
       </small>
     </section>

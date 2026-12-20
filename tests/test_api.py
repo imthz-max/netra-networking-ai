@@ -17,7 +17,9 @@ from netra.investigation import Report
 from netra.llm import local
 from netra.service import Service
 from netra.specialists import Finding
+from netra.tools.contracts import ToolResult
 from netra.tools.executor import Executor
+from netra.tools.registry import ToolName
 
 API = "/api/v1"
 TOKEN = secrets.token_urlsafe(32)
@@ -67,6 +69,7 @@ async def test_all_actions_require_bearer(client: httpx.AsyncClient) -> None:
     for path, payload in (
         ("simulations", {"scenario": "healthy"}),
         ("investigations", {"objective": "network health"}),
+        ("investigations/autonomous", {"objective": "network health"}),
         ("cancel", {}),
         ("evaluate", {}),
         (f"feedback/{key}", {"resolved": True}),
@@ -158,3 +161,31 @@ async def test_no_evaluation_provider_override(client: httpx.AsyncClient) -> Non
         response = await client.post(f"{API}/evaluate", headers=AUTH, json=body)
         assert response.status_code == 422
         assert "scores" not in response.text
+
+
+async def test_dashboard_autonomous_submission_and_persisted_report(
+    client: httpx.AsyncClient,
+) -> None:
+    async def controlled(tool_name: ToolName, **kwargs: object) -> ToolResult:
+        measurements: dict[ToolName, dict[str, object]] = {
+            ToolName.INTERFACES: {"interfaces_up": 1, "interfaces_total": 2},
+            ToolName.ROUTE: {"default_route": True},
+        }
+        return ToolResult(tool=tool_name.value, status="ok", data=measurements[tool_name])
+
+    with patch.object(Executor, "run_tool", side_effect=controlled) as runner:
+        response = await client.post(
+            f"{API}/investigations/autonomous", headers=AUTH, json={"objective": "Check DNS"}
+        )
+        assert response.status_code == 200
+        run = response.json()
+        assert run["intent"] == "dns" and run["state"] == "completed"
+        assert run["engine"] == "python" and run["simulated"] is False
+        assert run["decision"]["incident_summary"]
+        assert runner.await_count >= 2
+        path = f"{API}/investigations/{run['investigation_id']}"
+        detail = (await client.get(path, headers=AUTH)).json()
+        assert detail["decision"] == run["decision"]
+        evidence = (await client.get(f"{path}/evidence", headers=AUTH)).json()
+        assert {e["id"] for e in evidence} == {e["id"] for e in run["results"]}
+        assert (await client.get(f"{API}/history", headers=AUTH)).json() == []

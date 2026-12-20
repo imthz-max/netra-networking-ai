@@ -12,11 +12,18 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { request, RequestError, takeToken } from "./api";
+import {
+  investigate,
+  loadInvestigation,
+  request,
+  RequestError,
+  takeToken,
+} from "./api";
 import type {
   ApprovalItem,
   AuditItem,
-  AutonomousDetail,
+  AutonomousReport,
+  ToolResult,
   AutonomousInvestigationSummary,
   BusEventItem,
   Entry,
@@ -30,6 +37,7 @@ import type {
   TopologyPayload,
 } from "./api";
 import {
+  type AutonomousSnapshot,
   Detail,
   HistoryList,
   Mesh,
@@ -41,6 +49,7 @@ import {
 } from "./components";
 import {
   AgentActivityPage,
+  AutonomousDecision,
   IncidentCenterPanel,
   ModelIntelligencePage,
   OverviewKpis,
@@ -84,9 +93,10 @@ function App() {
   const [autoList, setAutoList] = useState<AutonomousInvestigationSummary[]>(
     [],
   );
-  const [selectedDetail, setSelectedDetail] = useState<AutonomousDetail | null>(
+  const [selectedDetail, setSelectedDetail] = useState<AutonomousReport | null>(
     null,
   );
+  const [latest, setLatest] = useState<AutonomousSnapshot | null>(null);
   const [events, setEvents] = useState<BusEventItem[]>([]);
   const [catalog, setCatalog] = useState<ModelsCatalog | null>(null);
   const [providerHealth, setProviderHealth] = useState<Record<
@@ -120,6 +130,7 @@ function App() {
     setIncidents([]);
     setAutoList([]);
     setSelectedDetail(null);
+    setLatest(null);
     setEvents([]);
     setCatalog(null);
     setProviderHealth(null);
@@ -133,11 +144,12 @@ function App() {
     setError("");
   }
 
-  async function refreshDashboard(key: string) {
+  async function refreshDashboard(key: string, current?: AutonomousReport) {
     const [s, h] = await Promise.all([
       request<Status>(key, "status"),
       request<Entry[]>(key, "history"),
     ]);
+    setToken(key);
     setStatus(s);
     setEntries(h);
 
@@ -153,14 +165,22 @@ function App() {
       request<ApprovalItem[]>(key, "approvals"),
       request<AuditItem[]>(key, "audit"),
     ]);
+    for (const item of settled) {
+      if (
+        item.status === "rejected" &&
+        item.reason instanceof RequestError &&
+        [401, 403].includes(item.reason.code)
+      )
+        throw item.reason;
+    }
     const val = <T,>(idx: number): T | null =>
       settled[idx].status === "fulfilled"
         ? (settled[idx] as PromiseFulfilledResult<T>).value
         : null;
     if (val<TopologyPayload>(0)) setTopology(val<TopologyPayload>(0));
     if (val<IncidentItem[]>(1)) setIncidents(val<IncidentItem[]>(1) ?? []);
-    if (val<AutonomousInvestigationSummary[]>(2))
-      setAutoList(val<AutonomousInvestigationSummary[]>(2) ?? []);
+    const investigations = val<AutonomousInvestigationSummary[]>(2);
+    if (investigations) setAutoList(investigations);
     if (val<BusEventItem[]>(3)) setEvents(val<BusEventItem[]>(3) ?? []);
     if (val<ModelsCatalog>(4)) setCatalog(val<ModelsCatalog>(4));
     if (val<Record<string, ProviderHealthItem>>(5))
@@ -169,6 +189,31 @@ function App() {
     if (val<MonitoringOverview>(7)) setMonitoring(val<MonitoringOverview>(7));
     if (val<ApprovalItem[]>(8)) setApprovals(val<ApprovalItem[]>(8) ?? []);
     if (val<AuditItem[]>(9)) setAuditLogs(val<AuditItem[]>(9) ?? []);
+
+    const lastStandard = h.find((entry) => entry.report)?.updated;
+    const newest = investigations
+      ?.filter((run) => run.state === "completed")
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+    if (
+      !newest ||
+      (lastStandard &&
+        Date.parse(lastStandard) >= Date.parse(newest.created_at))
+    ) {
+      setLatest(null);
+    } else {
+      setLatest({ run: newest, evidence: [] });
+      const evidence =
+        current?.id === newest.id
+          ? current.results
+          : await request<ToolResult[]>(
+              key,
+              `investigations/${newest.id}/evidence`,
+            );
+      setLatest({
+        run: newest,
+        evidence: evidence.filter((r) => r.simulated === newest.simulated),
+      });
+    }
   }
 
   async function run(action: string, key: string, scenario?: string) {
@@ -178,22 +223,20 @@ function App() {
     setBusy(action);
     setSimulate(false);
     try {
-      if (action === "Investigating" || scenario) {
-        if (!scenario && new TextEncoder().encode(input.trim()).length > 500) {
+      let current: AutonomousReport | undefined;
+      if (scenario) {
+        setReport(await request<Report>(key, "simulations", { scenario }));
+      } else if (action === "Investigating") {
+        if (new TextEncoder().encode(input.trim()).length > 500) {
           setError("Use at most 500 UTF-8 bytes for your question.");
           return;
         }
-        const result = scenario
-          ? await request<Report>(key, "simulations", { scenario })
-          : await request<Report>(key, "investigations", {
-              objective: input.trim(),
-            });
-        setReport(result);
-        if (!scenario) setInput("");
+        current = await investigate(key, input);
+        setSelectedDetail(current);
+        setInput("");
       }
-      await refreshDashboard(key);
+      await refreshDashboard(key, current);
       if (!status) setInput("");
-      setToken(key);
     } catch (e) {
       if (e instanceof RequestError && [401, 403].includes(e.code)) logout();
       setError(
@@ -231,6 +274,16 @@ function App() {
   }, []);
 
   const auth = !!status;
+  const historyProps = {
+    entries: auth ? entries : null,
+    autonomous: autoList,
+    open: setReport,
+    busy: !!busy,
+    openAutonomous: (id: string) =>
+      void performAction("Loading investigation", async () => {
+        setSelectedDetail(await loadInvestigation(token, id));
+      }),
+  };
   const pageTitle = active === 0 ? "Network overview" : tabs[active];
   const headingSlug = tabs[active].toLowerCase();
 
@@ -316,7 +369,7 @@ function App() {
                 {auth ? (
                   <>
                     <Sparkles />
-                    Read-only diagnostics
+                    Autonomous · Read-only diagnostics
                   </>
                 ) : (
                   <>
@@ -360,7 +413,11 @@ function App() {
                   className="accent"
                   disabled={!!busy || !(auth ? input : credential).trim()}
                 >
-                  {auth ? "Investigate" : "Connect"}
+                  {busy === "Investigating"
+                    ? "Investigating…"
+                    : auth
+                      ? "Investigate"
+                      : "Connect"}
                   <ArrowRight />
                 </button>
               </form>
@@ -412,7 +469,7 @@ function App() {
               investigations={autoList}
             />
             <div className="columns">
-              <Snapshot entries={auth ? entries : null} />
+              <Snapshot entries={auth ? entries : null} latest={latest} />
               <section className="panel">
                 <div className="row">
                   <h2>
@@ -442,16 +499,12 @@ function App() {
                 <div className="pair">
                   Hosted models
                   <b className="mint">
-                    {status?.hosted_inference ? "Opted in ($0.00)" : "Disabled"}
+                    {status?.hosted_inference ? "Enabled" : "Disabled"}
                   </b>
                 </div>
               </section>
             </div>
-            <HistoryList
-              entries={auth ? entries : null}
-              open={setReport}
-              more={() => setActive(2)}
-            />
+            <HistoryList {...historyProps} more={() => setActive(2)} />
           </>
         )}
         {active === 1 && <TopologyPage topology={topology} />}
@@ -459,27 +512,6 @@ function App() {
           <>
             <IncidentCenterPanel
               incidents={incidents}
-              autoList={autoList}
-              selectedDetail={selectedDetail}
-              onSelect={(id) =>
-                void performAction("Loading investigation", async () => {
-                  const detail = await request<AutonomousDetail>(
-                    token,
-                    `investigations/${id}`,
-                  );
-                  setSelectedDetail(detail);
-                })
-              }
-              onFeedback={(id, resolved) =>
-                void performAction("Recording feedback", async () => {
-                  await request(token, `feedback/${id}`, { resolved });
-                  const detail = await request<AutonomousDetail>(
-                    token,
-                    `investigations/${id}`,
-                  );
-                  setSelectedDetail(detail);
-                })
-              }
               onRunAutoSim={() =>
                 void performAction("Running simulation", async () => {
                   const res = await request<{ investigation_id: string }>(
@@ -487,17 +519,15 @@ function App() {
                     "simulations/autonomous",
                     { scenario: "dns_failure" },
                   );
-                  const detail = await request<AutonomousDetail>(
-                    token,
-                    `investigations/${res.investigation_id}`,
+                  setSelectedDetail(
+                    await loadInvestigation(token, res.investigation_id),
                   );
-                  setSelectedDetail(detail);
                 })
               }
               busy={busy}
             />
             <Timings entries={entries} open={setReport} />
-            <HistoryList entries={auth ? entries : null} open={setReport} />
+            <HistoryList {...historyProps} />
           </>
         )}
         {active === 3 && (
@@ -567,6 +597,32 @@ function App() {
               <ChevronRight />
             </button>
           ))}
+        </Modal>
+      )}
+      {selectedDetail && (
+        <Modal
+          title="Autonomous investigation report"
+          close={() => setSelectedDetail(null)}
+        >
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          <AutonomousDecision
+            report={selectedDetail}
+            busy={busy}
+            onFeedback={(resolved) =>
+              void performAction("Recording feedback", async () => {
+                await request(token, `feedback/${selectedDetail.id}`, {
+                  resolved,
+                });
+                setSelectedDetail(
+                  (previous) => previous && { ...previous, resolved },
+                );
+              })
+            }
+          />
         </Modal>
       )}
       {report && (

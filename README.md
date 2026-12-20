@@ -1,20 +1,34 @@
-# NETRA
+# NETRA · Network Intelligence
 
-Local-first, multi-layered autonomous network intelligence for Python 3.12+ (macOS and Linux).
-The API spend ceiling is fixed at **$0.00** with Option B controls, strict read-only host
-diagnostics, and evidence-grounded verification. No account, payment card, paid fallback,
-or model download is required.
+NETRA helps you diagnose network problems on macOS and Linux. It collects read-only
+observations, checks competing explanations against the evidence, and reports what
+it confirmed, what remains uncertain, and what to check next.
 
-## Quick start (macOS / Linux)
+The default setup runs locally with Python 3.12+ and SQLite. You can try a simulated
+outage without a model download, API key, payment card, or live network probes.
 
-From this directory with Python 3.12+ and `uv` installed:
+[Quick start](#quick-start) · [Architecture](docs/architecture.md) · [Verification](docs/verification.md) · [Roadmap](ROADMAP.md)
+
+## Quick start
+
+With Git, Python 3.12+ and `uv` installed, run these commands in Terminal.
+If you already cloned NETRA, start inside that folder at the `uv sync` step.
 
 ```sh
+git clone https://github.com/imthz-max/netra-networking-ai.git
+cd netra-networking-ai
 uv sync --locked --python 3.12
 .venv/bin/python -m netra status
-.venv/bin/python -m netra classify "Why is my internet slow?"
-.venv/bin/python -m netra evaluate --held-out
+.venv/bin/python -m netra simulate dns_failure --autonomous
 ```
+
+Check that status shows `max_api_spend_usd` of `0.00` and `hosted_inference` set to
+`false`. The DNS report is labeled as simulated. It describes a synthetic failure
+and says nothing about your current connection.
+
+To explore the dashboard, run `.venv/bin/python -m netra serve` from the same
+directory and follow the token prompt. Leave Terminal running and open
+[127.0.0.1:8765](http://127.0.0.1:8765). Press Ctrl+C to stop the server.
 
 Or use `python3.12 -m venv .venv && .venv/bin/python -m pip install .` for a runtime-only install.
 Run commands from the same working directory so `.netra/netra.sqlite3` history and UTC-day
@@ -29,20 +43,26 @@ quotas stay consistent. Never place credentials in prompts or CLI arguments.
   SQLite observation retention (`max_stored_evidence_mb = 128`) for 8GB Apple Silicon laptops.
 - Pass `--config PATH` before any subcommand (`--config config/netra.m2.toml`).
 
-## Inference policy ($0.00 hard ceiling)
+## Inference and cost
 
-Python deterministic rules run by default across interactive runs, monitoring, and benchmarks.
-Paid API fallback does not exist anywhere in the codebase. See [docs/zero-cost.md](docs/zero-cost.md)
-for full Option B controls:
+The project targets **$0.00 in API spending**. Keep hosted providers disabled
+for strict zero-cost operation. The default configuration uses deterministic
+Python and can use a local, checksum-verified GGUF model if configured.
 
-1. **Deterministic Python (`python`)**: Always available offline with zero external calls.
-2. **Local models (`llama_cpp`, `ollama`, `llama_cpp_server`)**: Verified SHA-256 local GGUF
-   worker (`Qwen2.5 0.5B Instruct Q4_K_M`) or explicit loopback HTTP endpoints (`127.0.0.1` / `localhost`).
-3. **Strictly opt-in verified hosted free tiers (`groq`, `gemini`, `openrouter`, `kilo`, `freeai`)**:
-   Disabled by default. Requires BOTH `providers.allow_hosted_free_tiers = true` AND explicit
-   provider membership in `providers.enabled_providers`, verified finite `$0.00` terms across
-   every fee dimension, explicit verification/expiry timestamps, daily quotas, secret/IP/MAC
-   redaction prior to dispatch, and privacy rejection of sensitive prompts.
+```toml
+[providers]
+allow_hosted_free_tiers = false
+enabled_providers = ["python", "llama_cpp"]
+```
+
+Optional HTTP adapters support Ollama and llama.cpp on loopback. Use only a
+local runtime you control that processes requests on-device.
+
+Hosted adapters require explicit opt-in. The current registry can assign
+zero prices and a shared review deadline without verifying every model's fees
+or account-specific terms. A free label or dashboard spending cap cannot
+guarantee that an external provider will never charge you. See the
+[policy design](docs/zero-cost.md) for the intended checks.
 
 ## Multi-agent investigation, memory & monitoring
 
@@ -61,6 +81,11 @@ for full Option B controls:
 
 ## CLI commands
 
+Run live diagnostics only on systems you are authorized to check. The dashboard's
+Overview form uses the standard investigation workflow. Use the CLI with
+`--autonomous` to run a multi-agent investigation.
+
+
 ```sh
 .venv/bin/python -m netra status
 .venv/bin/python -m netra investigate "Why is my internet slow?" --autonomous
@@ -72,7 +97,7 @@ for full Option B controls:
 .venv/bin/python -m netra providers
 .venv/bin/python -m netra audit
 .venv/bin/python -m netra migrate-db
-.venv/bin/python -m netra feedback <INVESTIGATION_UUID> resolved
+.venv/bin/python -m netra feedback "$INVESTIGATION_UUID" resolved
 .venv/bin/python -m netra shell
 ```
 
@@ -114,6 +139,14 @@ docker compose up -d --build
 
 For full macOS host Wi-Fi/routing visibility and direct loopback dashboard access at
 `http://127.0.0.1:8765`, run `.venv/bin/python -m netra serve` natively on the host.
+
+## Branches
+
+| Branch | Purpose |
+| --- | --- |
+| `main` | Current baseline and documentation |
+| `develop` | Integration branch for upcoming changes |
+| `release/v0.1.0` | Original v0.1.0 snapshot before the README update |
 
 ## Developer checks
 
